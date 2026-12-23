@@ -2,7 +2,7 @@
 
 import Sidebar from "../components/Sidebar";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 type Strategy = {
   id: string;
@@ -19,21 +19,22 @@ type Strategy = {
 const strategies: Strategy[] = [
 {
     id: "scalping",
-    name: "Scalping Strategy",
+    name: "EMA Scalp V1",
     category: "Short-Term Trading",
-    status: "Coming Soon",
+    status: "Available",
     description:
-      "Targets shorter-term market opportunities using momentum, price action and precise entry confirmation.",
-    timeframes: ["M15", "M5", "M1"],
-    indicators: ["EMA", "RSI", "Stochastic", "Price Action"],
+      "Uses the H4 EMA 9/21 relationship to establish trend direction and confirmed M15 EMA 9/21 crossovers for entries and exits.",
+    timeframes: ["H4", "M15"],
+    indicators: ["EMA 9", "EMA 21"],
     entryConditions: [
-      "Identify short-term momentum.",
-      "Confirm entry direction.",
-      "Check execution and risk conditions.",
+      "H4 EMA 9/21 establishes the trend direction.",
+      "Wait for a confirmed M15 EMA 9/21 crossover in the H4 trend direction.",
+      "Open the configured number of positions using the selected lot size.",
     ],
     exitConditions: [
-      "Use predefined stop loss.",
-      "Close positions according to configured targets or exit signals.",
+      "Close each position independently at its configured monetary profit target.",
+      "Close remaining positions when M15 produces an opposite confirmed crossover.",
+      "No fixed monetary stop loss; losing positions remain open until the opposite crossover.",
     ],
   },
 ];function Panel({
@@ -64,6 +65,54 @@ export default function StrategiesPage() {
     useState<"M5" | "M15">("M5");
 
   const [configMessage, setConfigMessage] = useState("");
+  const [profitTargetUsd, setProfitTargetUsd] = useState("5");
+  const [positionsPerSignal, setPositionsPerSignal] = useState("1");
+  const [lotSizeMode, setLotSizeMode] = useState<"minimum" | "custom">("minimum");
+  const [customLotSize, setCustomLotSize] = useState("0.01");
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("emaScalpV1Settings");
+      if (!saved) return;
+      const settings = JSON.parse(saved);
+      if (settings.profitTargetUsd != null) setProfitTargetUsd(String(settings.profitTargetUsd));
+      if (settings.positionsPerSignal != null) setPositionsPerSignal(String(settings.positionsPerSignal));
+      if (settings.lotSizeMode === "minimum" || settings.lotSizeMode === "custom") {
+        setLotSizeMode(settings.lotSizeMode);
+      }
+      if (settings.customLotSize != null) setCustomLotSize(String(settings.customLotSize));
+    } catch {
+      setConfigMessage("Saved strategy settings could not be loaded.");
+    }
+  }, []);
+
+  function saveEmaScalpSettings() {
+    const target = Number(profitTargetUsd);
+    const positions = Number(positionsPerSignal);
+    const lot = Number(customLotSize);
+
+    if (!Number.isFinite(target) || target <= 0) {
+      setConfigMessage("Profit target must be greater than zero.");
+      return;
+    }
+    if (!Number.isInteger(positions) || positions < 1 || positions > 20) {
+      setConfigMessage("Maximum positions per entry signal must be between 1 and 20.");
+      return;
+    }
+    if (lotSizeMode === "custom" && (!Number.isFinite(lot) || lot <= 0)) {
+      setConfigMessage("Custom lot size must be greater than zero.");
+      return;
+    }
+
+    localStorage.setItem("emaScalpV1Settings", JSON.stringify({
+      profitTargetUsd: target,
+      positionsPerSignal: positions,
+      lotSizeMode,
+      customLotSize: lotSizeMode === "custom" ? lot : null,
+    }));
+
+    setConfigMessage("EMA Scalp V1 settings saved in this browser.");
+  }
 
   const selectedStrategy =
     strategies.find((strategy) => strategy.id === selectedId) ?? strategies[0];
@@ -442,6 +491,95 @@ export default function StrategiesPage() {
                     <p className="mt-3 text-xs text-gray-500">
                       Market indicator values are not connected in this preview.
                     </p>
+                  </div>
+                </Panel>
+              )}
+
+              {selectedStrategy.id === "scalping" && (
+                <Panel title="EMA Scalp V1 Settings">
+                  <p className="mt-1 text-xs leading-5 text-gray-400">
+                    These settings apply to each qualifying M15 entry signal.
+                    Each position has its own independent profit target.
+                  </p>
+
+                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-2 block text-xs font-medium text-gray-400">
+                        Profit target per position (USD)
+                      </span>
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={profitTargetUsd}
+                        onChange={(event) => setProfitTargetUsd(event.target.value)}
+                        className="w-full rounded-lg border border-white/10 bg-[#080d18] px-3 py-3 text-sm text-white outline-none focus:border-blue-500"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <span className="mb-2 block text-xs font-medium text-gray-400">
+                        Maximum positions per entry signal
+                      </span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="20"
+                        step="1"
+                        value={positionsPerSignal}
+                        onChange={(event) => setPositionsPerSignal(event.target.value)}
+                        className="w-full rounded-lg border border-white/10 bg-[#080d18] px-3 py-3 text-sm text-white outline-none focus:border-blue-500"
+                      />
+                    </label>
+
+                    <label className="block sm:col-span-2">
+                      <span className="mb-2 block text-xs font-medium text-gray-400">
+                        Lot size
+                      </span>
+                      <select
+                        value={lotSizeMode}
+                        onChange={(event) => setLotSizeMode(event.target.value as "minimum" | "custom")}
+                        className="w-full rounded-lg border border-white/10 bg-[#080d18] px-3 py-3 text-sm text-white outline-none focus:border-blue-500"
+                      >
+                        <option value="minimum">Use instrument minimum lot size</option>
+                        <option value="custom">Enter a custom lot size</option>
+                      </select>
+                    </label>
+
+                    {lotSizeMode === "custom" && (
+                      <label className="block sm:col-span-2">
+                        <span className="mb-2 block text-xs font-medium text-gray-400">
+                          Custom lot size
+                        </span>
+                        <input
+                          type="number"
+                          min="0.001"
+                          step="0.001"
+                          value={customLotSize}
+                          onChange={(event) => setCustomLotSize(event.target.value)}
+                          className="w-full rounded-lg border border-white/10 bg-[#080d18] px-3 py-3 text-sm text-white outline-none focus:border-blue-500"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="mt-4 rounded-lg border border-white/[0.07] bg-[#0b1220] p-3 text-xs leading-5 text-gray-400">
+                    No fixed emergency stop loss. A losing position remains open
+                    until an opposite confirmed M15 EMA crossover occurs.
+                    The $5 target is applied separately to every position.
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-gray-500">
+                      Settings are saved in this browser.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={saveEmaScalpSettings}
+                      className="rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-blue-500"
+                    >
+                      Save Strategy Settings
+                    </button>
                   </div>
                 </Panel>
               )}
