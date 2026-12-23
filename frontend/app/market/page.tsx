@@ -1,68 +1,26 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import Sidebar from "../components/Sidebar";
 import MarketChart, { type Candle } from "./MarketChart";
 
 const TIMEFRAMES = ["M1", "M5", "M15", "H1", "H4"];
 
-const INSTRUMENTS = [
-  { name: "Volatility 10 Index", category: "Volatility", base: 1245.321 },
-  { name: "Volatility 25 Index", category: "Volatility", base: 3092.452 },
-  { name: "Volatility 50 Index", category: "Volatility", base: 5124.672 },
-  { name: "Volatility 75 Index", category: "Volatility", base: 6842.125 },
-  { name: "Volatility 100 Index", category: "Volatility", base: 8921.45 },
-  { name: "Boom 500 Index", category: "Boom", base: 4500.25 },
-  { name: "Crash 500 Index", category: "Crash", base: 5500.75 },
-  { name: "Jump 50 Index", category: "Jump", base: 3250.5 },
-  { name: "Step Index", category: "Step", base: 750.25 },
-  { name: "Range Break 100 Index", category: "Range", base: 2100.5 },
-];
+const MT5_API = "http://127.0.0.1:8000";
+const ENABLED_INSTRUMENTS_KEY = "rita-enabled-mt5-instruments";
 
-const TIMEFRAME_MINUTES: Record<string, number> = {
-  M1: 1,
-  M5: 5,
-  M15: 15,
-  H1: 60,
-  H4: 240,
-};
-
-function makeCandles(
-  symbol: string,
-  timeframe: string,
-  base: number,
-): Candle[] {
-  const symbolSeed = symbol.split("").reduce((sum, char) => sum + char.charCodeAt(0), 0);
-  const interval = TIMEFRAME_MINUTES[timeframe] ?? 15;
-  const now = Date.now();
-  const candles: Candle[] = [];
-  let previousClose = base - 4;
-
-  for (let index = 79; index >= 0; index--) {
-    const wave = Math.sin((index + symbolSeed) * 0.42) * base * 0.0007;
-    const movement = Math.cos((index + symbolSeed) * 0.81) * base * 0.00025;
-    const open = previousClose;
-    const close = open + wave * 0.16 + movement;
-    const high = Math.max(open, close) + Math.abs(wave) * 0.18 + base * 0.00008;
-    const low = Math.min(open, close) - Math.abs(movement) * 0.2 - base * 0.00008;
-    const timestamp = new Date(
-      now - index * interval * 60 * 1000,
-    ).toISOString();
-
-    candles.push({
-      timestamp,
-      open,
-      high,
-      low,
-      close,
-      tick_volume: 100 + ((index * 17 + symbolSeed) % 900),
-      spread: 10 + (index % 15),
-    });
-
-    previousClose = close;
-  }
-
-  return candles;
+function getInstrumentCategory(name: string) {
+  if (name.startsWith("Volatility")) return "Volatility";
+  if (name.startsWith("Boom")) return "Boom";
+  if (name.startsWith("Crash")) return "Crash";
+  if (name.startsWith("Jump")) return "Jump";
+  if (name.startsWith("Step")) return "Step";
+  if (name.startsWith("Range")) return "Range";
+  if (name.startsWith("AUD") || name.startsWith("EUR") ||
+      name.startsWith("GBP") || name.startsWith("USD") ||
+      name.startsWith("CAD") || name.startsWith("CHF") ||
+      name.startsWith("NZD") || name.startsWith("JPY")) return "Forex";
+  return "Market";
 }
 
 function formatPrice(value: number | null | undefined) {
@@ -80,31 +38,195 @@ export default function MarketPage() {
   const [activeInstrument, setActiveInstrument] = useState("Volatility 25 Index");
   const [instrumentDropdownOpen, setInstrumentDropdownOpen] = useState(false);
   const [timeframe, setTimeframe] = useState("M15");
-  const [lastUpdated, setLastUpdated] = useState(() => new Date().toLocaleTimeString());
+  const [lastUpdated, setLastUpdated] = useState("—");
+  const [hasMounted, setHasMounted] = useState(false);
+  const [enabledInstruments, setEnabledInstruments] = useState<string[]>([]);
+  const [activeCandles, setActiveCandles] = useState<Candle[]>([]);
+  const [marketStatus, setMarketStatus] = useState("Connecting to MT5...");
+  const [refreshCounter, setRefreshCounter] = useState(0);
 
   const activeName = activeInstrument;
+  const instrument = activeInstrument
+    ? { name: activeInstrument, category: getInstrumentCategory(activeInstrument) }
+    : null;
 
-  const instrument = INSTRUMENTS.find((item) => item.name === activeName);
+  useEffect(() => {
+    setHasMounted(true);
+    setLastUpdated(new Date().toLocaleTimeString());
+  }, []);
 
-  const activeCandles = useMemo(() => {
-    if (!instrument) return [];
-    return makeCandles(instrument.name, timeframe, instrument.base);
-  }, [instrument, timeframe]);
+  // Load enabled instruments saved by the Settings page.
+  useEffect(() => {
+    if (!hasMounted) return;
+
+    let cancelled = false;
+
+    async function loadEnabledInstruments() {
+      try {
+        const response = await fetch(`${MT5_API}/api/mt5/instruments`, {
+          cache: "no-store",
+        });
+        if (!response.ok) throw new Error(`MT5 API returned HTTP ${response.status}`);
+
+        const result: { connected: boolean; instruments: string[] } =
+          await response.json();
+
+        if (!result.connected || !Array.isArray(result.instruments)) {
+          throw new Error("MT5 instrument catalogue is unavailable.");
+        }
+
+        const catalogue = result.instruments
+          .filter((item): item is string => typeof item === "string")
+          .sort((a, b) => a.localeCompare(b));
+
+        const saved = window.localStorage.getItem(ENABLED_INSTRUMENTS_KEY);
+        let enabled = catalogue;
+
+        if (saved !== null) {
+          try {
+            const parsed: unknown = JSON.parse(saved);
+            if (Array.isArray(parsed)) {
+              const allowed = new Set(catalogue);
+              enabled = parsed.filter(
+                (item): item is string =>
+                  typeof item === "string" && allowed.has(item)
+              );
+            }
+          } catch {
+            enabled = catalogue;
+          }
+        }
+
+        if (cancelled) return;
+
+        setEnabledInstruments(enabled);
+
+        const requestedSymbol = new URLSearchParams(window.location.search)
+          .get("symbol");
+
+        if (requestedSymbol && enabled.includes(requestedSymbol)) {
+          setActiveInstrument(requestedSymbol);
+        } else if (!enabled.includes(activeInstrument) && enabled.length > 0) {
+          setActiveInstrument(enabled[0]);
+        } else if (enabled.length === 0) {
+          setActiveInstrument("");
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setMarketStatus(
+            error instanceof Error ? error.message : "Unable to load MT5 instruments"
+          );
+        }
+      }
+    }
+
+    void loadEnabledInstruments();
+    return () => { cancelled = true; };
+  }, [hasMounted]);
+
+  // Request real candles from MT5 through the local backend.
+  useEffect(() => {
+    if (!hasMounted || !activeInstrument || !enabledInstruments.includes(activeInstrument)) {
+      setActiveCandles([]);
+      return;
+    }
+
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+
+    async function loadCandles() {
+      setMarketStatus("Requesting live MT5 candles...");
+
+      try {
+        const requestResponse = await fetch(`${MT5_API}/api/mt5/candles/request`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            symbol: activeInstrument,
+            timeframe,
+            count: 200,
+          }),
+        });
+
+        if (!requestResponse.ok) {
+          const detail = await requestResponse.json().catch(() => ({}));
+          throw new Error(detail.detail || `Candle request failed: HTTP ${requestResponse.status}`);
+        }
+
+        const requestResult: { request_id: string } = await requestResponse.json();
+
+        for (let attempt = 0; attempt < 30; attempt++) {
+          if (cancelled) return;
+
+          const resultResponse = await fetch(
+            `${MT5_API}/api/mt5/candles/${encodeURIComponent(requestResult.request_id)}`,
+            { cache: "no-store" }
+          );
+
+          if (!resultResponse.ok) {
+            throw new Error(`Unable to retrieve candle status: HTTP ${resultResponse.status}`);
+          }
+
+          const result: {
+            status: string;
+            candles?: Candle[];
+            error?: string | null;
+          } = await resultResponse.json();
+
+          if (result.status === "complete") {
+            if (cancelled) return;
+            setActiveCandles(result.candles ?? []);
+            setLastUpdated(new Date().toLocaleTimeString());
+            setMarketStatus(
+              `${result.candles?.length ?? 0} MT5 candles received`
+            );
+            return;
+          }
+
+          if (result.status === "error") {
+            throw new Error(result.error || "MT5 could not retrieve these candles.");
+          }
+
+          await new Promise((resolve) => {
+            pollTimer = setTimeout(resolve, 1000);
+          });
+        }
+
+        throw new Error("MT5 candle request timed out. Check that the EA is running.");
+      } catch (error) {
+        if (!cancelled) {
+          setMarketStatus(
+            error instanceof Error ? error.message : "Unable to retrieve MT5 candles"
+          );
+        }
+      }
+    }
+
+    void loadCandles();
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+    };
+  }, [hasMounted, activeInstrument, timeframe, enabledInstruments, refreshCounter]);
+
+  // Refresh the chart periodically while this page is open.
+  useEffect(() => {
+    if (!hasMounted || !activeInstrument) return;
+
+    const timer = setInterval(() => {
+      setRefreshCounter((current) => current + 1);
+    }, 15000);
+
+    return () => clearInterval(timer);
+  }, [hasMounted, activeInstrument, timeframe]);
 
   const latestCandle = activeCandles[activeCandles.length - 1];
   const marketPrice = latestCandle?.close ?? null;
-
-  const tick = useMemo(() => {
-    if (!instrument || marketPrice === null) return null;
-    const spread = instrument.base * 0.00012;
-    return {
-      bid: marketPrice - spread / 2,
-      ask: marketPrice + spread / 2,
-    };
-  }, [instrument, marketPrice]);
+  const tick: { bid: number; ask: number } | null = null;
 
   function refreshSample() {
-    setLastUpdated(new Date().toLocaleTimeString());
+    setRefreshCounter((current) => current + 1);
   }
 
   return (
@@ -118,7 +240,7 @@ export default function MarketPage() {
             <h1 className="mt-1 text-lg font-semibold">Market</h1>
           </div>
           <div className="rounded-lg border border-amber-400/20 bg-amber-400/[0.07] px-3 py-2 text-[10px] font-semibold tracking-wide text-amber-400">
-            DEMO MODE
+            MT5 LIVE DATA
           </div>
         </header>
 
@@ -127,7 +249,7 @@ export default function MarketPage() {
             <div>
               <h2 className="text-2xl font-semibold tracking-tight">Market Watch</h2>
               <p className="mt-1 text-sm text-slate-500">
-                Monitor synthetic indices using illustrative local market data.
+                Monitor instruments and live price candles received from MetaTrader 5.
               </p>
             </div>
 
@@ -141,14 +263,13 @@ export default function MarketPage() {
                 onClick={refreshSample}
                 className="rounded-lg border border-blue-400/30 bg-blue-500/10 px-3 py-2 text-xs font-semibold text-blue-300 transition hover:bg-blue-500/20"
               >
-                Refresh Sample
+                Refresh MT5 Data
               </button>
             </div>
           </div>
 
           <div className="rounded-lg border border-blue-400/20 bg-blue-500/[0.07] p-3 text-xs text-blue-200">
-            Preview mode: instrument prices and candles are generated locally.
-            No live MT5 feed or backend connection is active.
+            {marketStatus}
           </div>
 
           <div className="rounded-xl border border-white/[0.07] bg-[#111a29] p-5">
@@ -215,7 +336,13 @@ export default function MarketPage() {
                     aria-label="Available instruments"
                     className="absolute left-0 right-0 z-30 mt-2 max-h-72 overflow-y-auto rounded-lg border border-white/10 bg-[#111a29] p-2 shadow-2xl shadow-black/40"
                   >
-                    {INSTRUMENTS.map((item) => {
+                    {enabledInstruments.length === 0 && (
+                      <p className="px-3 py-4 text-sm text-slate-500">
+                        No instruments enabled. Choose instruments in Settings.
+                      </p>
+                    )}
+                    {enabledInstruments.map((name) => {
+                      const item = { name, category: getInstrumentCategory(name) };
                       const isActive = item.name === activeInstrument;
 
                       return (
@@ -226,6 +353,11 @@ export default function MarketPage() {
                           aria-selected={isActive}
                           onClick={() => {
                             setActiveInstrument(item.name);
+
+                            const url = new URL(window.location.href);
+                            url.searchParams.set("symbol", item.name);
+                            window.history.replaceState({}, "", url.toString());
+
                             setInstrumentDropdownOpen(false);
                           }}
                           className={`flex w-full items-center justify-between gap-3 rounded-md px-3 py-3 text-left text-sm transition ${
@@ -256,9 +388,9 @@ export default function MarketPage() {
               </div>
 
               <p className="mt-2 text-xs text-slate-500">
-                {INSTRUMENTS.length} instruments available · Currently viewing{" "}
+                {enabledInstruments.length} enabled instruments · Currently viewing{" "}
                 <span className="font-medium text-blue-300">
-                  {activeName}
+                  {activeName || "No instrument selected"}
                 </span>
               </p>
             </div>
@@ -302,7 +434,7 @@ export default function MarketPage() {
             <div className="rounded-xl border border-white/[0.07] bg-[#111a29] p-5">
               <h3 className="font-semibold">Instrument Details</h3>
               <p className="mt-1 text-xs text-slate-500">
-                Local sample market information
+                Live MT5 instrument information
               </p>
 
               <div className="mt-5 space-y-4">
@@ -323,21 +455,19 @@ export default function MarketPage() {
                   <p className="mt-1 text-lg font-semibold tabular-nums">
                     {formatPrice(marketPrice)}
                   </p>
-                  <p className="mt-1 text-[10px] text-slate-500">Latest sample candle close</p>
+                  <p className="mt-1 text-[10px] text-slate-500">Latest MT5 candle close</p>
                 </div>
 
                 <div className="border-b border-white/[0.06] pb-3">
                   <p className="text-xs text-slate-500">Bid / Ask</p>
                   <p className="mt-1 text-sm font-medium tabular-nums">
-                    {tick
-                      ? `${formatPrice(tick.bid)} / ${formatPrice(tick.ask)}`
-                      : "Unavailable"}
+                    {"Unavailable"}
                   </p>
                 </div>
 
                 <div className="border-b border-white/[0.06] pb-3">
                   <p className="text-xs text-slate-500">Market connection</p>
-                  <p className="mt-1 text-sm text-blue-300">Local sample data</p>
+                  <p className="mt-1 text-sm text-blue-300">MT5 data feed</p>
                 </div>
 
                 <div>
@@ -351,7 +481,7 @@ export default function MarketPage() {
           </div>
 
           <footer className="border-t border-white/[0.07] pt-5 text-[11px] text-slate-600">
-            Deriv Trading Platform · Local market preview
+            Deriv Trading Platform · MT5 market data
           </footer>
         </div>
       </section>

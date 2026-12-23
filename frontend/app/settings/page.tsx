@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Sidebar from "../components/Sidebar";
 
 type NotificationKey =
@@ -22,6 +22,10 @@ const DEFAULT_NOTIFICATIONS: Notifications = {
 
 const DEFAULT_REFRESH = "5";
 const DEFAULT_TIMEZONE = "Africa/Lagos";
+const MT5_API = "http://127.0.0.1:8000";
+const ENABLED_INSTRUMENTS_KEY = "rita-enabled-mt5-instruments";
+
+
 
 const notificationOptions: {
   key: NotificationKey;
@@ -105,6 +109,94 @@ export default function SettingsPage() {
   const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE);
   const [savedTimezone, setSavedTimezone] = useState(DEFAULT_TIMEZONE);
 
+
+  const [mt5Instruments, setMt5Instruments] = useState<string[]>([]);
+  const [enabledInstruments, setEnabledInstruments] = useState<string[]>([]);
+  const [instrumentSearch, setInstrumentSearch] = useState("");
+  const [instrumentStatus, setInstrumentStatus] = useState("Loading MT5 instruments...");
+  const [instrumentsLoaded, setInstrumentsLoaded] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadInstruments() {
+      try {
+        const response = await fetch(`${MT5_API}/api/mt5/instruments`, {
+          cache: "no-store",
+        });
+        if (!response.ok) throw new Error(`MT5 API returned HTTP ${response.status}`);
+
+        const result: { connected: boolean; instruments: string[] } =
+          await response.json();
+
+        if (!result.connected || !Array.isArray(result.instruments)) {
+          throw new Error("MT5 instrument catalogue is not available.");
+        }
+
+        const discovered = result.instruments
+          .filter((item): item is string => typeof item === "string")
+          .sort((a, b) => a.localeCompare(b));
+
+        const saved = window.localStorage.getItem(ENABLED_INSTRUMENTS_KEY);
+        let enabled = discovered;
+
+        if (saved !== null) {
+          try {
+            const parsed: unknown = JSON.parse(saved);
+            if (Array.isArray(parsed)) {
+              const allowed = new Set(discovered);
+              enabled = parsed.filter(
+                (item): item is string =>
+                  typeof item === "string" && allowed.has(item)
+              );
+            }
+          } catch {
+            enabled = discovered;
+          }
+        }
+
+        if (!cancelled) {
+          setMt5Instruments(discovered);
+          setEnabledInstruments(enabled);
+          setInstrumentsLoaded(true);
+          setInstrumentStatus(`${discovered.length} instruments received from MT5`);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setInstrumentStatus(
+            error instanceof Error ? error.message : "Unable to load MT5 instruments"
+          );
+        }
+      }
+    }
+
+    void loadInstruments();
+    return () => { cancelled = true; };
+  }, []);
+
+  const filteredInstruments = useMemo(() => {
+    const query = instrumentSearch.trim().toLowerCase();
+    if (!query) return mt5Instruments;
+    return mt5Instruments.filter((symbol) => symbol.toLowerCase().includes(query));
+  }, [mt5Instruments, instrumentSearch]);
+
+  function toggleInstrument(symbol: string) {
+    setEnabledInstruments((current) => {
+      const next = current.includes(symbol)
+        ? current.filter((item) => item !== symbol)
+        : [...current, symbol];
+
+      window.localStorage.setItem(ENABLED_INSTRUMENTS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }
+
+  function setAllInstruments(enabled: boolean) {
+    const next = enabled ? [...mt5Instruments] : [];
+    setEnabledInstruments(next);
+    window.localStorage.setItem(ENABLED_INSTRUMENTS_KEY, JSON.stringify(next));
+  }
+
   const [confirmLive, setConfirmLive] = useState(false);
   const [saveMessage, setSaveMessage] = useState("");
   const [lastSaved, setLastSaved] = useState<string | null>(null);
@@ -155,6 +247,86 @@ export default function SettingsPage() {
       </header>
 
       <div className="space-y-6 p-6 lg:p-8">
+        {/* MT5 INSTRUMENT MANAGEMENT */}
+        <Section
+          title="MT5 Instrument Management"
+          description="Choose which instruments are available in the Market workspace."
+        >
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-medium">Available MT5 instruments</p>
+              <p className="mt-1 text-xs text-gray-500">{instrumentStatus}</p>
+            </div>
+            <span className="rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-300">
+              {enabledInstruments.length} enabled
+            </span>
+          </div>
+
+          <div className="mt-5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!instrumentsLoaded}
+              onClick={() => setAllInstruments(true)}
+              className="rounded-lg border border-white/10 bg-[#080d18] px-3 py-2 text-xs text-gray-300 transition hover:bg-white/5 disabled:opacity-40"
+            >
+              Enable all
+            </button>
+            <button
+              type="button"
+              disabled={!instrumentsLoaded}
+              onClick={() => setAllInstruments(false)}
+              className="rounded-lg border border-white/10 bg-[#080d18] px-3 py-2 text-xs text-gray-300 transition hover:bg-white/5 disabled:opacity-40"
+            >
+              Disable all
+            </button>
+          </div>
+
+          <div className="mt-4">
+            <input
+              type="search"
+              value={instrumentSearch}
+              onChange={(event) => setInstrumentSearch(event.target.value)}
+              placeholder="Search MT5 instruments..."
+              aria-label="Search MT5 instruments"
+              className="w-full rounded-lg border border-white/10 bg-[#080d18] px-4 py-3 text-sm text-white outline-none placeholder:text-gray-600 focus:border-blue-500"
+            />
+          </div>
+
+          <div className="mt-4 max-h-[360px] overflow-y-auto rounded-lg border border-white/[0.07] bg-[#080d18]">
+            {filteredInstruments.length > 0 ? (
+              filteredInstruments.map((symbol) => {
+                const enabled = enabledInstruments.includes(symbol);
+                return (
+                  <label
+                    key={symbol}
+                    className="flex cursor-pointer items-center justify-between gap-4 border-b border-white/[0.05] px-4 py-3 last:border-0 hover:bg-white/[0.03]"
+                  >
+                    <span className="text-sm text-gray-200">{symbol}</span>
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={() => toggleInstrument(symbol)}
+                      className="h-4 w-4 shrink-0 accent-blue-500"
+                    />
+                  </label>
+                );
+              })
+            ) : (
+              <p className="p-5 text-sm text-gray-500">
+                {instrumentsLoaded
+                  ? "No instruments match your search."
+                  : "Waiting for the MT5 instrument catalogue."}
+              </p>
+            )}
+          </div>
+
+          <p className="mt-3 text-xs leading-5 text-gray-500">
+            Your selection is saved in this browser and controls which instruments
+            appear in the Market workspace. Discovering instruments does not add
+            every instrument to MT5 Market Watch.
+          </p>
+        </Section>
+
         {/* MT5 CONNECTION */}
         <Section
           title="MetaTrader 5 Connection"

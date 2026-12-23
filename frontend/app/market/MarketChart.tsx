@@ -172,7 +172,7 @@ export default function MarketChart({
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: true,
-      title: "SAMPLE",
+      title: "MT5",
     });
   }, [marketPrice]);
 
@@ -182,11 +182,11 @@ export default function MarketChart({
         ref={containerRef}
         className="h-[420px] w-full"
         role="img"
-        aria-label="Sample synthetic index candlestick chart"
+        aria-label="MT5 candlestick chart"
       />
       {candles.length === 0 && (
         <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">
-          No sample candles available.
+          Waiting for MT5 candle data...
         </div>
       )}
     </div>

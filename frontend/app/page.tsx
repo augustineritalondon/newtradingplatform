@@ -343,7 +343,7 @@ export default function Home() {
                 subtitle={`${symbol} · Live MT5 quote`}
                 action={
                   <Link
-                    href="/market"
+                    href={`/market?symbol=${encodeURIComponent(symbol)}`}
                     className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-blue-400 hover:bg-white/[0.04]"
                   >
                     Open Market Chart
