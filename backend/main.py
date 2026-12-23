@@ -1,5 +1,6 @@
 from collections import deque
 import json
+import math
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
@@ -451,3 +452,254 @@ def get_mt5_history():
         "count": len(trades),
         "trades": trades,
     }
+
+# ---------------------------------------------------------
+# RITA MT5 TRADE EXECUTION QUEUE
+# ---------------------------------------------------------
+
+trade_queue: deque[str] = deque()
+trade_requests: dict[str, dict[str, Any]] = {}
+
+
+def require_local_trade_client(request: Request):
+    host = request.client.host if request.client else ""
+    if host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Trade execution is restricted to the local machine"
+        )
+
+
+def require_fresh_mt5_snapshot():
+    if latest_snapshot is None or not last_received_at:
+        raise HTTPException(status_code=503, detail="Waiting for MT5 snapshot")
+
+    try:
+        received = datetime.fromisoformat(last_received_at)
+        age = (datetime.now(timezone.utc) - received).total_seconds()
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=503, detail="Invalid MT5 snapshot timestamp")
+
+    if age > 15:
+        raise HTTPException(
+            status_code=503,
+            detail="MT5 snapshot is stale. Check that the EA is connected."
+        )
+
+    return latest_snapshot
+
+
+def valid_positive_number(value: Any, field: str, optional: bool = False):
+    if optional and (value is None or value == ""):
+        return None
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{field} must be numeric")
+
+    if not math.isfinite(number) or number <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field} must be a finite number greater than zero"
+        )
+
+    return number
+
+
+@app.post("/api/mt5/trade/request")
+async def create_mt5_trade_request(request: Request):
+    require_local_trade_client(request)
+    snapshot = require_fresh_mt5_snapshot()
+
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Request must be a JSON object")
+
+    action = str(payload.get("action", "")).strip().lower()
+
+    if action not in {"buy", "sell", "close"}:
+        raise HTTPException(status_code=400, detail="Action must be buy, sell or close")
+
+    command: dict[str, Any] = {
+        "action": action,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    if action in {"buy", "sell"}:
+        symbol = str(payload.get("symbol", "")).strip()
+        if not symbol:
+            raise HTTPException(status_code=400, detail="A trading symbol is required")
+
+        quotes = snapshot.get("quotes", [])
+        available_symbols = {
+            str(item.get("symbol", ""))
+            for item in quotes
+            if isinstance(item, dict)
+        } if isinstance(quotes, list) else set()
+
+        if symbol not in available_symbols:
+            raise HTTPException(
+                status_code=400,
+                detail="Symbol is not available in the latest MT5 Market Watch snapshot"
+            )
+
+        command.update({
+            "symbol": symbol,
+            "volume": valid_positive_number(payload.get("volume"), "Volume"),
+            "stop_loss": valid_positive_number(
+                payload.get("stop_loss"), "Stop Loss", optional=True
+            ),
+            "take_profit": valid_positive_number(
+                payload.get("take_profit"), "Take Profit", optional=True
+            ),
+        })
+
+    else:
+        raw_ticket = payload.get("ticket")
+        try:
+            ticket = int(raw_ticket)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="A valid MT5 position ticket is required")
+
+        if ticket <= 0:
+            raise HTTPException(status_code=400, detail="Position ticket must be positive")
+
+        positions = snapshot.get("positions", [])
+        matching_position = None
+
+        if isinstance(positions, list):
+            matching_position = next(
+                (
+                    position for position in positions
+                    if isinstance(position, dict)
+                    and str(position.get("ticket", "")) == str(ticket)
+                ),
+                None,
+            )
+
+        if matching_position is None:
+            raise HTTPException(
+                status_code=404,
+                detail="That position ticket is not present in the latest MT5 snapshot"
+            )
+
+        command.update({
+            "ticket": ticket,
+            "symbol": str(matching_position.get("symbol", "")),
+        })
+
+    if len(trade_queue) >= 100:
+        raise HTTPException(status_code=503, detail="Trade command queue is full")
+
+    request_id = str(uuid4())
+    item = {
+        "request_id": request_id,
+        **command,
+        "status": "queued",
+        "message": "Command queued. Waiting for MetaTrader.",
+        "result": None,
+    }
+
+    trade_requests[request_id] = item
+    trade_queue.append(request_id)
+
+    return {
+        "request_id": request_id,
+        "status": "queued",
+        "message": item["message"],
+    }
+
+
+@app.get("/api/mt5/trade/next-command")
+def get_next_mt5_trade_command(request: Request):
+    require_local_trade_client(request)
+
+    while trade_queue:
+        request_id = trade_queue.popleft()
+        item = trade_requests.get(request_id)
+
+        if item and item["status"] == "queued":
+            item["status"] = "processing"
+            item["message"] = "Command received by the MT5 bridge."
+
+            return {
+                key: item.get(key)
+                for key in (
+                    "request_id", "action", "symbol", "volume",
+                    "stop_loss", "take_profit", "ticket"
+                )
+                if key in item
+            }
+
+    return {"command": None}
+
+
+@app.post("/api/mt5/trade/result")
+async def receive_mt5_trade_result(request: Request):
+    require_local_trade_client(request)
+
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Result must be a JSON object")
+
+    request_id = str(payload.get("request_id", "")).strip()
+    item = trade_requests.get(request_id)
+
+    if item is None:
+        raise HTTPException(status_code=404, detail="Unknown trade request")
+
+    if item["status"] in {"executed", "failed"}:
+        return {
+            "request_id": request_id,
+            "status": item["status"],
+            "message": "This command already has a final result.",
+        }
+
+    if item["status"] != "processing":
+        raise HTTPException(status_code=409, detail="Command is not being processed")
+
+    result_status = str(payload.get("status", "")).lower()
+    if result_status not in {"executed", "failed"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Result status must be executed or failed"
+        )
+
+    item["status"] = result_status
+    item["message"] = str(payload.get("message", ""))[:1000]
+    item["result"] = {
+        "retcode": payload.get("retcode"),
+        "retcode_description": str(payload.get("retcode_description", ""))[:500],
+        "order_ticket": str(payload.get("order_ticket", "")),
+        "deal_ticket": str(payload.get("deal_ticket", "")),
+        "position_ticket": str(payload.get("position_ticket", "")),
+        "price": payload.get("price"),
+        "volume": payload.get("volume"),
+    }
+    item["completed_at"] = datetime.now(timezone.utc).isoformat()
+
+    return {
+        "request_id": request_id,
+        "status": item["status"],
+        "message": item["message"],
+    }
+
+
+@app.get("/api/mt5/trade/{request_id}")
+def get_mt5_trade_request(request_id: str, request: Request):
+    require_local_trade_client(request)
+
+    item = trade_requests.get(request_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Unknown trade request")
+
+    return item
