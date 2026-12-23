@@ -9,6 +9,12 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+try:
+    from .backtesting.api import router as backtesting_router
+except ImportError:
+    from backtesting.api import router as backtesting_router
+
+
 app = FastAPI(
     title="Rita Trading Platform - MT5 Data API",
     version="1.1.0",
@@ -25,6 +31,8 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+app.include_router(backtesting_router)
 
 latest_snapshot: dict[str, Any] | None = None
 last_received_at: str | None = None

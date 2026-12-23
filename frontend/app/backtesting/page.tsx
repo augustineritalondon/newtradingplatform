@@ -1,13 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Sidebar from "../components/Sidebar";
 
-const strategies = [
-  { id: "ema_flow", name: "EMA Flow" },
-  { id: "indicator_ema_crossover", name: "Indicator EMA Crossover" },
-  { id: "smc", name: "Smart Money Concepts (SMC)" },
-];
+const API = "http://127.0.0.1:8000";
 
 const symbols = [
   "Volatility 10 Index",
@@ -17,56 +13,40 @@ const symbols = [
   "Volatility 100 Index",
 ];
 
-const sampleTrades = [
-  { id: "BT-0048", direction: "BUY", volume: 0.5, entry: 3092.452, sl: 3082.452, tp: 3112.452, exit: 3112.452, pnl: 20.00, status: "TAKE_PROFIT", date: "2026-12-18 09:15" },
-  { id: "BT-0047", direction: "SELL", volume: 0.5, entry: 3105.200, sl: 3115.200, tp: 3085.200, exit: 3115.200, pnl: -10.00, status: "STOP_LOSS", date: "2026-12-18 08:45" },
-  { id: "BT-0046", direction: "BUY", volume: 0.5, entry: 3080.100, sl: 3070.100, tp: 3100.100, exit: 3100.100, pnl: 20.00, status: "TAKE_PROFIT", date: "2026-12-17 15:30" },
-  { id: "BT-0045", direction: "SELL", volume: 0.5, entry: 3110.500, sl: 3120.500, tp: 3090.500, exit: 3090.500, pnl: 20.00, status: "TAKE_PROFIT", date: "2026-12-17 11:00" },
-  { id: "BT-0044", direction: "BUY", volume: 0.5, entry: 3075.000, sl: 3065.000, tp: 3095.000, exit: 3065.000, pnl: -10.00, status: "STOP_LOSS", date: "2026-12-16 13:15" },
-];
-
-const candles = [
-  [3090, 3096, 3086, 3094], [3094, 3100, 3091, 3098],
-  [3098, 3102, 3092, 3093], [3093, 3097, 3087, 3089],
-  [3089, 3095, 3085, 3092], [3092, 3101, 3090, 3099],
-  [3099, 3105, 3096, 3103], [3103, 3107, 3097, 3100],
-  [3100, 3104, 3092, 3094], [3094, 3100, 3090, 3098],
-  [3098, 3108, 3096, 3106], [3106, 3112, 3101, 3109],
-  [3109, 3114, 3104, 3106], [3106, 3110, 3098, 3100],
-  [3100, 3105, 3095, 3097], [3097, 3104, 3093, 3102],
-  [3102, 3110, 3099, 3107], [3107, 3113, 3103, 3111],
-  [3111, 3115, 3105, 3108], [3108, 3112, 3100, 3103],
-  [3103, 3108, 3097, 3105], [3105, 3112, 3102, 3109],
-  [3109, 3116, 3106, 3113], [3113, 3118, 3108, 3115],
-];
-
-type Trade = typeof sampleTrades[number];
-type TradeTab = "closed" | "open" | "pending" | "rejected";
-
-function money(value: number) {
-  return `${value < 0 ? "-" : ""}$${Math.abs(value).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <label className="mb-2 block text-sm text-gray-400">{label}</label>
-      {children}
-    </div>
-  );
-}
+const timeframes = ["M1", "M5", "M15", "M30", "H1", "H4", "D1"];
 
 const inputClass =
   "w-full rounded-lg border border-white/10 bg-[#080d18] px-3 py-3 text-sm text-white outline-none focus:border-blue-500";
+
+type Candle = {
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  spread: number;
+};
+
+type BacktestRun = {
+  run_id: string;
+  strategy_id: string;
+  symbol: string;
+  timeframe: string;
+  status: string;
+  created_at?: string;
+  completed_at?: string;
+  result?: any;
+  error?: string;
+};
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block min-w-0">
+      <span className="mb-2 block text-xs font-medium text-gray-400">{label}</span>
+      {children}
+    </label>
+  );
+}
 
 function Metric({
   label,
@@ -76,262 +56,465 @@ function Metric({
 }: {
   label: string;
   value: string;
-  note: string;
+  note?: string;
   color?: string;
 }) {
   return (
-    <div className="rounded-xl border border-white/[0.07] bg-[#101827] p-5">
-      <p className="text-sm text-gray-400">{label}</p>
-      <p className={`mt-3 text-2xl font-semibold ${color}`}>{value}</p>
-      <p className="mt-2 text-xs text-gray-500">{note}</p>
+    <div className="rounded-xl border border-white/[0.07] bg-[#101827] p-4">
+      <p className="text-xs text-gray-400">{label}</p>
+      <p className={`mt-2 text-xl font-semibold ${color}`}>{value}</p>
+      {note && <p className="mt-1 text-[11px] text-gray-500">{note}</p>}
     </div>
   );
 }
 
-function ReplayChart() {
-  const min = 3080;
-  const max = 3122;
-  const chartHeight = 270;
-  const y = (price: number) => 12 + ((max - price) / (max - min)) * chartHeight;
+function money(value: number | undefined) {
+  if (value === undefined || value === null || !Number.isFinite(Number(value))) return "—";
+  return Number(value).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function dateTimestamp(date: string, end = false) {
+  const value = Date.parse(`${date}T00:00:00Z`) / 1000;
+  return end ? value + 86399 : value;
+}
+
+function displayDate(timestamp: number) {
+  return new Date(timestamp * 1000).toLocaleString();
+}
+
+function errorMessage(data: any, fallback: string) {
+  return data?.detail || data?.error || fallback;
+}
+
+function ReplayChart({ candles }: { candles: Candle[] }) {
+  const visible = candles.slice(-100);
+
+  if (!visible.length) {
+    return (
+      <div className="flex h-64 items-center justify-center text-sm text-gray-500">
+        Load historical candles to display the market replay chart.
+      </div>
+    );
+  }
+
+  const low = Math.min(...visible.map((c) => c.low));
+  const high = Math.max(...visible.map((c) => c.high));
+  const range = high - low || 1;
+  const width = 1000;
+  const height = 300;
+  const step = width / visible.length;
+  const y = (price: number) => height - ((price - low) / range) * (height - 20) - 10;
 
   return (
     <div className="w-full overflow-x-auto">
-      <svg
-        viewBox="0 0 1000 320"
-        className="min-w-[700px] w-full"
-        role="img"
-        aria-label="Illustrative sample candlestick replay chart"
-      >
-        {[3080, 3090, 3100, 3110, 3120].map((price) => (
-          <g key={price}>
-            <line x1="0" x2="950" y1={y(price)} y2={y(price)} stroke="#263449" strokeDasharray="3 5" />
-            <text x="960" y={y(price) + 4} fill="#94a3b8" fontSize="11">{price}</text>
-          </g>
-        ))}
-        {candles.map((candle, index) => {
-          const [open, high, low, close] = candle;
-          const x = 15 + index * 39;
-          const bullish = close >= open;
-          const color = bullish ? "#10b981" : "#ef4444";
-          const bodyTop = y(Math.max(open, close));
-          const bodyHeight = Math.max(3, Math.abs(y(open) - y(close)));
-
+      <svg viewBox={`0 0 ${width} ${height}`} className="h-[280px] min-w-[650px] w-full">
+        {[0, 1, 2, 3, 4].map((n) => {
+          const lineY = 10 + (height - 20) * (n / 4);
+          return <line key={n} x1="0" x2={width} y1={lineY} y2={lineY} stroke="#263244" strokeDasharray="4 5" />;
+        })}
+        {visible.map((candle, index) => {
+          const x = index * step + step / 2;
+          const bullish = candle.close >= candle.open;
+          const color = bullish ? "#34d399" : "#f87171";
+          const bodyTop = y(Math.max(candle.open, candle.close));
+          const bodyBottom = y(Math.min(candle.open, candle.close));
+          const bodyHeight = Math.max(1.5, bodyBottom - bodyTop);
           return (
-            <g key={index}>
-              <line x1={x + 9} x2={x + 9} y1={y(high)} y2={y(low)} stroke={color} strokeWidth="1.5" />
-              <rect x={x + 3} y={bodyTop} width="12" height={bodyHeight} fill={color} rx="1" />
+            <g key={`${candle.timestamp}-${index}`}>
+              <line x1={x} x2={x} y1={y(candle.high)} y2={y(candle.low)} stroke={color} strokeWidth="1.2" />
+              <rect
+                x={x - Math.max(1, step * 0.28)}
+                y={bodyTop}
+                width={Math.max(2, step * 0.56)}
+                height={bodyHeight}
+                fill={color}
+                rx="1"
+              />
             </g>
           );
         })}
-        <path d={`M ${15 + 5 * 39} ${y(3092)} L ${15 + 5 * 39} 300`} stroke="#3b82f6" strokeDasharray="4 4" />
-        <text x="15" y="312" fill="#64748b" fontSize="10">Sample historical candles · Illustrative only</text>
       </svg>
+      <div className="mt-2 flex justify-between text-[11px] text-gray-500">
+        <span>{displayDate(visible[0].timestamp)}</span>
+        <span>{displayDate(visible[visible.length - 1].timestamp)}</span>
+      </div>
     </div>
   );
 }
 
 export default function BacktestingPage() {
-  const [strategy, setStrategy] = useState("ema_flow");
   const [symbol, setSymbol] = useState("Volatility 25 Index");
-  const [entryTimeframe, setEntryTimeframe] = useState("M5");
-  const [rangeFilter, setRangeFilter] = useState("BASELINE");
-  const [startDate, setStartDate] = useState("2026-12-01");
-  const [endDate, setEndDate] = useState("2026-12-20");
-  const [initialBalance, setInitialBalance] = useState("10000");
-  const [sizingMode, setSizingMode] = useState("RISK_BASED");
-  const [fixedLot, setFixedLot] = useState("0.5");
-  const [riskPerTrade, setRiskPerTrade] = useState("1");
-  const [riskReward, setRiskReward] = useState("2");
-  const [maxDailyLoss, setMaxDailyLoss] = useState("3");
-  const [maxOpenTrades, setMaxOpenTrades] = useState("2");
-  const [maxTradesPerDay, setMaxTradesPerDay] = useState("5");
+  const [timeframe, setTimeframe] = useState("M1");
+  const [startDate, setStartDate] = useState("2026-12-21");
+  const [endDate, setEndDate] = useState("2026-12-22");
+
+  const [startingBalance, setStartingBalance] = useState("10000");
+  const [volume, setVolume] = useState("1");
+  const [contractSize, setContractSize] = useState("1");
+  const [pointSize, setPointSize] = useState("0.01");
+  const [slippage, setSlippage] = useState("0");
   const [commission, setCommission] = useState("0");
-  const [hasResults, setHasResults] = useState(false);
-  const [activeTab, setActiveTab] = useState<TradeTab>("closed");
-  const [selectedTrade, setSelectedTrade] = useState<Trade | null>(null);
+  const [leverage, setLeverage] = useState("100");
+  const [maxOpen, setMaxOpen] = useState("2");
+  const [maxDailyTrades, setMaxDailyTrades] = useState("5");
+  const [dailyLoss, setDailyLoss] = useState("3");
+  const [stopDistance, setStopDistance] = useState("");
+  const [targetDistance, setTargetDistance] = useState("");
 
-  const strategyName = strategies.find((item) => item.id === strategy)?.name ?? strategy;
+  const [candles, setCandles] = useState<Candle[]>([]);
+  const [coverage, setCoverage] = useState<any>(null);
+  const [downloadId, setDownloadId] = useState("");
+  const [downloadStatus, setDownloadStatus] = useState<any>(null);
+  const [loadingData, setLoadingData] = useState(false);
+  const [loadingRuns, setLoadingRuns] = useState(false);
+  const [runs, setRuns] = useState<BacktestRun[]>([]);
+  const [selectedRun, setSelectedRun] = useState<BacktestRun | null>(null);
+  const [activeTab, setActiveTab] = useState<"closed" | "open" | "rejected">("closed");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  const activeTrades = useMemo(() => {
-    if (activeTab === "closed") return hasResults ? sampleTrades : [];
-    return [];
-  }, [activeTab, hasResults]);
+  const startTimestamp = useMemo(() => dateTimestamp(startDate), [startDate]);
+  const endTimestamp = useMemo(() => dateTimestamp(endDate, true), [endDate]);
 
-  const handlePreview = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!startDate || !endDate || startDate > endDate) return;
-    setHasResults(true);
-    setActiveTab("closed");
-    setSelectedTrade(null);
-  };
+  const loadCandles = useCallback(async () => {
+    if (!startDate || !endDate || startTimestamp > endTimestamp) return;
+    setLoadingData(true);
+    setError("");
+    try {
+      const query = new URLSearchParams({
+        symbol,
+        timeframe,
+        start_timestamp: String(startTimestamp),
+        end_timestamp: String(endTimestamp),
+      });
+      const response = await fetch(`${API}/api/backtesting/data/candles?${query}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, "Unable to load historical candles."));
+      setCandles(data.candles || []);
+      setCoverage(data.coverage || null);
+      setNotice(`${data.count || 0} stored candles loaded for this selection.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load historical data.");
+      setCandles([]);
+      setCoverage(null);
+    } finally {
+      setLoadingData(false);
+    }
+  }, [symbol, timeframe, startDate, endDate, startTimestamp, endTimestamp]);
+
+  const loadRuns = useCallback(async () => {
+    setLoadingRuns(true);
+    try {
+      const response = await fetch(`${API}/api/backtesting/runs?limit=50`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, "Unable to load saved runs."));
+      setRuns(data.runs || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load saved runs.");
+    } finally {
+      setLoadingRuns(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadRuns();
+  }, [loadRuns]);
+
+  useEffect(() => {
+    if (!downloadId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const checkStatus = async () => {
+      try {
+        const response = await fetch(`${API}/api/backtesting/data/status/${downloadId}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(errorMessage(data, "Unable to check download status."));
+        if (cancelled) return;
+        setDownloadStatus(data);
+
+        if (data.status === "complete") {
+          setNotice("Historical download completed. Loading the stored candles.");
+          setDownloadId("");
+          await loadCandles();
+          return;
+        }
+        if (data.status === "failed" || data.status === "cancelled") {
+          setError(data.error || "Historical download did not complete.");
+          setDownloadId("");
+          return;
+        }
+        timer = setTimeout(checkStatus, 2000);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Download status check failed.");
+          timer = setTimeout(checkStatus, 4000);
+        }
+      }
+    };
+
+    checkStatus();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [downloadId, loadCandles]);
+
+  async function requestHistoricalData() {
+    setError("");
+    setNotice("");
+    setDownloadStatus(null);
+    if (!startDate || !endDate || startDate > endDate) {
+      setError("Choose a valid historical date range.");
+      return;
+    }
+
+    setLoadingData(true);
+    try {
+      const response = await fetch(`${API}/api/backtesting/data/request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol, timeframe, start_date: startDate, end_date: endDate }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, "Unable to request historical data."));
+      setDownloadStatus(data);
+      setDownloadId(data.download_id);
+      setNotice("Historical data request queued. The MT5 EA must be running to process it.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Historical data request failed.");
+    } finally {
+      setLoadingData(false);
+    }
+  }
+
+  const performance = selectedRun?.result?.performance;
+  const execution = selectedRun?.result?.execution;
+  const replay = selectedRun?.result?.replay;
+
+  const trades = execution?.trades || [];
+  const openPositions = execution?.open_positions || [];
+  const rejectedSignals = replay?.signals?.filter((item: any) => item.status !== "eligible") || [];
+
+  const visibleTrades =
+    activeTab === "closed" ? trades :
+    activeTab === "open" ? openPositions : rejectedSignals;
+
+  async function inspectRun(run: BacktestRun) {
+    setError("");
+    try {
+      const response = await fetch(`${API}/api/backtesting/runs/${run.run_id}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, "Unable to retrieve this run."));
+      setSelectedRun(data.run);
+      setActiveTab("closed");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to retrieve this run.");
+    }
+  }
+
+  const executionFields = [
+    ["Starting balance ($)", startingBalance, setStartingBalance],
+    ["Volume (lots)", volume, setVolume],
+    ["Contract size", contractSize, setContractSize],
+    ["Point size", pointSize, setPointSize],
+    ["Slippage (points)", slippage, setSlippage],
+    ["Commission per lot ($)", commission, setCommission],
+    ["Leverage", leverage, setLeverage],
+    ["Maximum open positions", maxOpen, setMaxOpen],
+    ["Maximum trades per day", maxDailyTrades, setMaxDailyTrades],
+    ["Daily loss limit (%)", dailyLoss, setDailyLoss],
+  ] as const;
 
   return (
     <div className="min-h-screen bg-[#0a101d] text-slate-100">
       <Sidebar />
       <main className="ml-0 min-h-screen p-5 lg:ml-[250px] lg:p-8">
         <div className="mx-auto max-w-[1600px] space-y-6">
-          <header className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.07] pb-6">
+          <header className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <div className="flex flex-wrap items-center gap-3">
-                <h1 className="text-2xl font-bold tracking-tight text-white">Backtesting</h1>
-                <span className="rounded border border-blue-500/30 bg-blue-500/10 px-2 py-1 text-xs font-medium text-blue-300">PREVIEW MODE</span>
-              </div>
+              <h1 className="text-2xl font-semibold text-white">Backtesting</h1>
               <p className="mt-2 text-sm text-gray-400">
-                Configure historical strategy tests and inspect simulated performance.
+                Historical market simulation, execution analysis and strategy evaluation.
               </p>
             </div>
             <div className="rounded-lg border border-white/[0.07] bg-[#101827] px-4 py-3 text-xs text-gray-400">
-              Historical simulation workspace
+              Universal simulation engine
             </div>
           </header>
 
-          <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.07] p-4 text-sm text-amber-200">
-            Frontend preview only. The figures, candles and trade records are illustrative sample data.
-            No historical dataset is loaded and no actual strategy backtest is executed.
+          <div className="rounded-xl border border-blue-500/20 bg-blue-500/[0.06] p-4 text-sm text-blue-200">
+            Backtests use stored historical candles and simulated execution only. They do not submit
+            orders to your MT5 account or live-trading command queue.
           </div>
 
-          <form onSubmit={handlePreview} className="rounded-xl border border-white/[0.07] bg-[#101827] p-5">
-            <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-white">Backtest Configuration</h2>
-                <p className="mt-1 text-sm text-gray-400">
-                  Select a strategy, instrument, historical date range and risk parameters.
-                </p>
-              </div>
-              <div className="rounded-lg border border-white/10 bg-[#080d18] px-3 py-2 text-xs text-gray-400">
-                Decision timeframe: <span className="font-medium text-white">{entryTimeframe}</span>
-              </div>
+          {(error || notice) && (
+            <div className={`rounded-lg border p-3 text-sm ${error ? "border-red-500/30 bg-red-500/10 text-red-300" : "border-emerald-500/20 bg-emerald-500/[0.07] text-emerald-300"}`}>
+              {error || notice}
+            </div>
+          )}
+
+          <section className="rounded-xl border border-white/[0.07] bg-[#101827] p-5">
+            <div className="mb-5">
+              <h2 className="font-semibold text-white">Historical Data</h2>
+              <p className="mt-1 text-sm text-gray-400">
+                Load candles already stored locally or request additional history from MT5.
+              </p>
             </div>
 
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              <Field label="Strategy">
-                <select className={inputClass} value={strategy} onChange={(e) => setStrategy(e.target.value)}>
-                  {strategies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                </select>
-              </Field>
-
-              <Field label={strategy === "ema_flow" ? "EMA Flow Entry Timeframe" : "Entry Timeframe"}>
-                <select className={inputClass} value={entryTimeframe} onChange={(e) => setEntryTimeframe(e.target.value)}>
-                  <option value="M5">M5</option>
-                  <option value="M15">M15</option>
-                </select>
-              </Field>
-
-              {strategy === "indicator_ema_crossover" && (
-                <Field label="Range Filter Candidate">
-                  <select className={inputClass} value={rangeFilter} onChange={(e) => setRangeFilter(e.target.value)}>
-                    <option value="BASELINE">Baseline (No Filter)</option>
-                    <option value="A">Candidate A</option>
-                    <option value="B">Candidate B</option>
-                    <option value="C">Candidate C</option>
-                  </select>
-                </Field>
-              )}
-
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <Field label="Instrument">
                 <select className={inputClass} value={symbol} onChange={(e) => setSymbol(e.target.value)}>
                   {symbols.map((item) => <option key={item}>{item}</option>)}
                 </select>
               </Field>
-
-              <Field label="Start date">
-                <input className={inputClass} type="date" value={startDate} max={endDate} onChange={(e) => setStartDate(e.target.value)} required />
-              </Field>
-
-              <Field label="End date">
-                <input className={inputClass} type="date" value={endDate} min={startDate} onChange={(e) => setEndDate(e.target.value)} required />
-              </Field>
-
-              <Field label="Starting balance ($)">
-                <input className={inputClass} type="number" min="1" step="0.01" value={initialBalance} onChange={(e) => setInitialBalance(e.target.value)} required />
-              </Field>
-
-              <Field label="Position Sizing Mode">
-                <select className={inputClass} value={sizingMode} onChange={(e) => setSizingMode(e.target.value)}>
-                  <option value="RISK_BASED">Risk-Based Sizing (%)</option>
-                  <option value="FIXED_LOT">Fixed Lot Size</option>
+              <Field label="Timeframe">
+                <select className={inputClass} value={timeframe} onChange={(e) => setTimeframe(e.target.value)}>
+                  {timeframes.map((item) => <option key={item}>{item}</option>)}
                 </select>
               </Field>
-
-              {sizingMode === "FIXED_LOT" && (
-                <Field label="Fixed Lot Size (lots)">
-                  <input className={inputClass} type="number" min="0.01" step="0.01" value={fixedLot} onChange={(e) => setFixedLot(e.target.value)} />
-                </Field>
-              )}
-
-              <Field label="Risk per trade (%)">
-                <input className={inputClass} type="number" min="0.01" max="1" step="0.01" value={riskPerTrade} onChange={(e) => setRiskPerTrade(e.target.value)} />
+              <Field label="Start date">
+                <input className={inputClass} type="date" value={startDate} max={endDate} onChange={(e) => setStartDate(e.target.value)} />
               </Field>
-
-              <Field label="Risk/reward ratio">
-                <input className={inputClass} type="number" min="0.1" step="0.1" value={riskReward} onChange={(e) => setRiskReward(e.target.value)} />
-              </Field>
-
-              <Field label="Max daily loss (%)">
-                <input className={inputClass} type="number" min="0.01" max="3" step="0.01" value={maxDailyLoss} onChange={(e) => setMaxDailyLoss(e.target.value)} />
-              </Field>
-
-              <Field label="Max open trades">
-                <input className={inputClass} type="number" min="1" step="1" value={maxOpenTrades} onChange={(e) => setMaxOpenTrades(e.target.value)} />
-              </Field>
-
-              <Field label="Max trades per day">
-                <input className={inputClass} type="number" min="1" step="1" value={maxTradesPerDay} onChange={(e) => setMaxTradesPerDay(e.target.value)} />
-              </Field>
-
-              <Field label="Commission per lot ($)">
-                <input className={inputClass} type="number" min="0" step="0.01" value={commission} onChange={(e) => setCommission(e.target.value)} />
+              <Field label="End date">
+                <input className={inputClass} type="date" value={endDate} min={startDate} onChange={(e) => setEndDate(e.target.value)} />
               </Field>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.07] pt-5">
-              <p className="max-w-2xl text-xs leading-5 text-gray-500">
-                Preview settings only. Historical Bid/Spread data, execution costs and strategy rules
-                are not processed in this frontend-only phase.
-              </p>
-              <button type="submit" className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-medium text-white transition hover:bg-blue-500">
-                Preview Sample Results
+            <div className="mt-5 flex flex-wrap gap-3">
+              <button type="button" onClick={loadCandles} disabled={loadingData || !!downloadId}
+                className="rounded-lg border border-white/10 bg-white/[0.05] px-4 py-2.5 text-sm text-white hover:bg-white/10 disabled:opacity-50">
+                {loadingData ? "Loading..." : "Load Stored History"}
+              </button>
+              <button type="button" onClick={requestHistoricalData} disabled={loadingData || !!downloadId}
+                className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50">
+                {downloadId ? "Downloading..." : "Request History from MT5"}
               </button>
             </div>
-          </form>
+
+            {downloadStatus && (
+              <div className="mt-4 rounded-lg border border-white/[0.07] bg-[#080d18] p-4 text-sm">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <span className="text-gray-300">Download status: {downloadStatus.status}</span>
+                  <span className="text-gray-400">
+                    {downloadStatus.completed_batches ?? 0} / {downloadStatus.total_batches ?? "—"} batches
+                  </span>
+                </div>
+                {downloadStatus.total_batches > 0 && (
+                  <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/10">
+                    <div className="h-full rounded-full bg-blue-500" style={{
+                      width: `${Math.min(100, ((downloadStatus.completed_batches || 0) / downloadStatus.total_batches) * 100)}%`
+                    }} />
+                  </div>
+                )}
+                <p className="mt-2 text-xs text-gray-500">
+                  The MT5 EA must be online and polling the backtesting history queue.
+                </p>
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-wrap gap-5 text-xs text-gray-400">
+              <span>Loaded candles: <strong className="text-white">{candles.length.toLocaleString()}</strong></span>
+              <span>Selected: <strong className="text-white">{symbol} · {timeframe}</strong></span>
+              {coverage && <span>Stored coverage available</span>}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-white/[0.07] bg-[#101827] p-5">
+            <div className="mb-5">
+              <h2 className="font-semibold text-white">Execution Configuration</h2>
+              <p className="mt-1 text-sm text-gray-400">
+                These settings map directly to the execution simulator configuration.
+              </p>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {executionFields.map(([label, value, setter]) => (
+                <Field key={label} label={label}>
+                  <input className={inputClass} type="number" min="0" step="any"
+                    value={value} onChange={(e) => setter(e.target.value)} />
+                </Field>
+              ))}
+              <Field label="Stop-loss distance (price units, optional)">
+                <input className={inputClass} type="number" min="0" step="any" placeholder="Not set"
+                  value={stopDistance} onChange={(e) => setStopDistance(e.target.value)} />
+              </Field>
+              <Field label="Take-profit distance (price units, optional)">
+                <input className={inputClass} type="number" min="0" step="any" placeholder="Not set"
+                  value={targetDistance} onChange={(e) => setTargetDistance(e.target.value)} />
+              </Field>
+            </div>
+
+            <div className="mt-5 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] p-3 text-xs leading-5 text-amber-200">
+              Position sizing currently uses fixed volume. Contract size and point size must match
+              the selected instrument. Risk-percentage sizing and automatic risk/reward sizing are
+              not yet implemented in the simulator.
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-amber-500/20 bg-[#101827] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-semibold text-white">Strategy Availability</h2>
+                <p className="mt-1 text-sm text-gray-400">
+                  The universal engine is ready to accept strategies through its strategy interface.
+                </p>
+              </div>
+              <span className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                Awaiting strategy registration
+              </span>
+            </div>
+            <p className="mt-3 text-sm text-gray-400">
+              No strategy is currently registered with the backend. Strategy development and
+              registration will enable the Run Backtest action. No placeholder strategy or
+              fabricated result is offered here.
+            </p>
+            <button type="button" disabled
+              className="mt-4 cursor-not-allowed rounded-lg bg-blue-600/40 px-5 py-3 text-sm font-medium text-white/60">
+              Run Backtest — Unavailable
+            </button>
+          </section>
 
           <section>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-semibold">Performance Overview</h2>
+              <h2 className="font-semibold text-white">Performance Overview</h2>
               <span className="text-xs text-gray-500">
-                {hasResults ? `${strategyName} · ${symbol} · ${startDate} to ${endDate}` : "No preview generated"}
+                {selectedRun ? `${selectedRun.symbol} · ${selectedRun.timeframe} · ${selectedRun.strategy_id}` : "Select a completed run"}
               </span>
             </div>
-
             <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-              <Metric label="Net Profit (Closed)" value={hasResults ? "$40.00" : "—"} note={hasResults ? "0.40% sample return" : "Awaiting preview"} color="text-emerald-400" />
-              <Metric label="Win Rate" value={hasResults ? "60.0%" : "—"} note={hasResults ? "3W / 2L / 0BE" : "Awaiting preview"} />
-              <Metric label="Profit Factor" value={hasResults ? "4.00" : "—"} note={hasResults ? "Gross $60.00 / $15.00" : "Awaiting preview"} />
-              <Metric label="Max Drawdown" value={hasResults ? "$10.00" : "—"} note={hasResults ? "0.10% of peak equity" : "Awaiting preview"} color="text-amber-400" />
-              <Metric label="Closed Trades" value={hasResults ? "5" : "—"} note="Sample records" />
-              <Metric label="Ending Balance" value={hasResults ? money(Number(initialBalance) + 40) : "—"} note={`Started at ${money(Number(initialBalance) || 0)}`} />
-              <Metric label="Current Equity" value={hasResults ? money(Number(initialBalance) + 40) : "—"} note="Sample equity" />
-              <Metric label="Unrealized P&L" value={hasResults ? "$0.00" : "—"} note="No open sample positions" />
+              <Metric label="Net Profit" value={money(performance?.net_profit)} color="text-emerald-400" />
+              <Metric label="Win Rate" value={performance ? `${Number(performance.win_rate_percent).toFixed(2)}%` : "—"} />
+              <Metric label="Profit Factor" value={performance?.profit_factor == null ? "—" : Number(performance.profit_factor).toFixed(2)} />
+              <Metric label="Maximum Drawdown" value={money(performance?.max_drawdown)} color="text-amber-400" />
+              <Metric label="Closed Trades" value={performance ? String(performance.total_trades) : "—"} />
+              <Metric label="Ending Balance" value={money(performance?.ending_balance)} />
+              <Metric label="Ending Equity" value={money(performance?.ending_equity)} />
+              <Metric label="Rejected Signals" value={performance ? String(performance.rejected_signals) : "—"} />
             </div>
           </section>
 
           <section className="space-y-4 rounded-xl border border-white/[0.07] bg-[#101827] p-5">
             <div>
-              <h2 className="font-semibold text-white">Market Replay Candlestick Chart</h2>
+              <h2 className="font-semibold text-white">Historical Market Replay</h2>
               <p className="mt-1 text-sm text-gray-400">
-                Illustrative M1 candles with sample price movement. This chart is not loaded from historical market data.
+                Actual stored OHLC candles for the selected instrument and timeframe.
               </p>
             </div>
             <div className="rounded-lg border border-white/[0.07] bg-[#080d18] p-3">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-white">{symbol} · M1</span>
-                <span className="rounded bg-blue-500/15 px-2 py-1 text-blue-300">Sample replay</span>
+                <span className="font-semibold text-white">{symbol} · {timeframe}</span>
+                <span className="text-gray-400">{candles.length.toLocaleString()} candles loaded</span>
               </div>
-              <ReplayChart />
-              <div className="mt-2 flex flex-wrap gap-4 text-xs text-gray-400">
+              <ReplayChart candles={candles} />
+              <div className="mt-2 flex gap-4 text-xs text-gray-400">
                 <span><span className="text-emerald-400">■</span> Bullish candle</span>
                 <span><span className="text-red-400">■</span> Bearish candle</span>
-                <span className="text-blue-300">—</span> Sample reference marker
               </div>
             </div>
           </section>
@@ -340,34 +523,23 @@ export default function BacktestingPage() {
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] p-5">
               <div>
                 <h2 className="font-semibold text-white">Simulated Trade Records</h2>
-                <p className="mt-1 text-sm text-gray-400">Illustrative records for the frontend preview only.</p>
+                <p className="mt-1 text-sm text-gray-400">Trades and positions from the selected saved backtest.</p>
               </div>
               <div className="flex flex-wrap gap-2">
-                {([
-                  ["closed", `Closed (${hasResults ? 5 : 0})`],
-                  ["open", "Open (0)"],
-                  ["pending", "Pending (0)"],
-                  ["rejected", "Rejected (0)"],
-                ] as [TradeTab, string][]).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setActiveTab(key)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      activeTab === key ? "bg-blue-600 text-white" : "bg-white/[0.04] text-gray-400 hover:text-white"
-                    }`}
-                  >
-                    {label}
+                {(["closed", "open", "rejected"] as const).map((tab) => (
+                  <button key={tab} type="button" onClick={() => setActiveTab(tab)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium capitalize ${activeTab === tab ? "bg-blue-600 text-white" : "bg-white/[0.04] text-gray-400 hover:text-white"}`}>
+                    {tab} ({tab === "closed" ? trades.length : tab === "open" ? openPositions.length : rejectedSignals.length})
                   </button>
                 ))}
               </div>
             </div>
 
-            {activeTrades.length === 0 ? (
-              <div className="flex min-h-[150px] flex-col items-center justify-center px-5 text-center">
+            {!selectedRun || visibleTrades.length === 0 ? (
+              <div className="flex min-h-[130px] flex-col items-center justify-center px-5 text-center">
                 <p className="text-sm font-medium text-gray-300">No {activeTab} records</p>
                 <p className="mt-1 text-xs text-gray-500">
-                  {hasResults ? `There are no sample ${activeTab} records.` : "Generate the sample preview to inspect the example trade records."}
+                  Select a completed backtest run to inspect its records.
                 </p>
               </div>
             ) : (
@@ -375,58 +547,99 @@ export default function BacktestingPage() {
                 <table className="w-full min-w-[850px] text-left text-xs">
                   <thead className="border-b border-white/[0.07] bg-[#080d18]/60 text-gray-400">
                     <tr>
-                      <th className="px-4 py-3 font-medium">ID</th>
-                      <th className="px-4 py-3 font-medium">Dir</th>
-                      <th className="px-4 py-3 font-medium">Vol</th>
-                      <th className="px-4 py-3 font-medium">Entry</th>
-                      <th className="px-4 py-3 font-medium">SL / TP</th>
-                      <th className="px-4 py-3 font-medium">Exit</th>
-                      <th className="px-4 py-3 font-medium">P&amp;L / Status</th>
+                      {(activeTab === "closed"
+                        ? ["ID", "Direction", "Volume", "Entry", "Exit", "Gross P&L", "Net P&L", "Exit reason"]
+                        : activeTab === "open"
+                        ? ["ID", "Direction", "Volume", "Entry", "Stop loss", "Take profit", "Margin"]
+                        : ["Signal", "Generated at", "Eligible from", "Status"]
+                      ).map((heading) => <th key={heading} className="px-4 py-3 font-medium">{heading}</th>)}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.05]">
-                    {activeTrades.map((trade) => (
-                      <tr
-                        key={trade.id}
-                        onClick={() => setSelectedTrade(trade)}
-                        className={`cursor-pointer transition ${selectedTrade?.id === trade.id ? "bg-blue-500/15" : "hover:bg-white/[0.04]"}`}
-                      >
-                        <td className="px-4 py-3 font-mono text-gray-300">{trade.id}</td>
-                        <td className="px-4 py-3">
-                          <span className={`rounded px-2 py-0.5 font-medium ${trade.direction === "BUY" ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"}`}>{trade.direction}</span>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-gray-300">{trade.volume.toFixed(2)} lot</td>
-                        <td className="px-4 py-3 font-mono text-gray-200">{trade.entry.toFixed(3)}<div className="text-[11px] text-gray-500">{trade.date}</div></td>
-                        <td className="px-4 py-3 text-gray-300"><div>SL: {trade.sl.toFixed(3)}</div><div className="text-[11px] text-gray-500">TP: {trade.tp.toFixed(3)}</div></td>
-                        <td className="px-4 py-3 font-mono text-gray-200">{trade.exit.toFixed(3)}<div className="text-[11px] text-gray-500">{trade.status}</div></td>
-                        <td className={`px-4 py-3 font-medium ${trade.pnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>{money(trade.pnl)}</td>
+                    {visibleTrades.map((trade: any, index: number) => (
+                      <tr key={trade.position_id ?? index} className="hover:bg-white/[0.03]">
+                        {activeTab === "closed" ? (
+                          <>
+                            <td className="px-4 py-3 text-gray-300">{trade.position_id}</td>
+                            <td className="px-4 py-3">{trade.side}</td>
+                            <td className="px-4 py-3">{trade.volume}</td>
+                            <td className="px-4 py-3">{Number(trade.entry_price).toFixed(3)}<div className="text-gray-500">{displayDate(trade.entry_timestamp)}</div></td>
+                            <td className="px-4 py-3">{Number(trade.exit_price).toFixed(3)}<div className="text-gray-500">{displayDate(trade.exit_timestamp)}</div></td>
+                            <td className="px-4 py-3">{money(trade.gross_profit)}</td>
+                            <td className={`px-4 py-3 font-medium ${trade.net_profit >= 0 ? "text-emerald-400" : "text-red-400"}`}>{money(trade.net_profit)}</td>
+                            <td className="px-4 py-3 text-gray-300">{trade.exit_reason}</td>
+                          </>
+                        ) : activeTab === "open" ? (
+                          <>
+                            <td className="px-4 py-3">{trade.position_id}</td>
+                            <td className="px-4 py-3">{trade.side}</td>
+                            <td className="px-4 py-3">{trade.volume}</td>
+                            <td className="px-4 py-3">{Number(trade.entry_price).toFixed(3)}</td>
+                            <td className="px-4 py-3">{trade.stop_loss ?? "—"}</td>
+                            <td className="px-4 py-3">{trade.take_profit ?? "—"}</td>
+                            <td className="px-4 py-3">{money(trade.margin_used)}</td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="px-4 py-3">{trade.signal?.side || "—"}</td>
+                            <td className="px-4 py-3">{trade.generated_at ? displayDate(trade.generated_at) : "—"}</td>
+                            <td className="px-4 py-3">{trade.eligible_from ? displayDate(trade.eligible_from) : "—"}</td>
+                            <td className="px-4 py-3">{trade.status}</td>
+                          </>
+                        )}
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             )}
+          </section>
 
-            {selectedTrade && (
-              <div className="border-t border-white/[0.07] bg-[#080d18] p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-white">Selected Trade — {selectedTrade.id}</h3>
-                  <button type="button" onClick={() => setSelectedTrade(null)} className="text-xs text-gray-400 hover:text-white">Clear Selection</button>
-                </div>
-                <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-6">
-                  <div><p className="text-xs text-gray-500">Direction</p><p className="mt-1 text-sm text-white">{selectedTrade.direction}</p></div>
-                  <div><p className="text-xs text-gray-500">Entry Price</p><p className="mt-1 font-mono text-sm text-white">{selectedTrade.entry.toFixed(3)}</p></div>
-                  <div><p className="text-xs text-gray-500">Exit Price</p><p className="mt-1 font-mono text-sm text-white">{selectedTrade.exit.toFixed(3)}</p></div>
-                  <div><p className="text-xs text-gray-500">Stop Loss</p><p className="mt-1 font-mono text-sm text-red-300">{selectedTrade.sl.toFixed(3)}</p></div>
-                  <div><p className="text-xs text-gray-500">Take Profit</p><p className="mt-1 font-mono text-sm text-emerald-300">{selectedTrade.tp.toFixed(3)}</p></div>
-                  <div><p className="text-xs text-gray-500">Realized P&amp;L</p><p className={`mt-1 font-mono text-sm ${selectedTrade.pnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>{money(selectedTrade.pnl)}</p></div>
-                </div>
+          <section className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#101827]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] p-5">
+              <div>
+                <h2 className="font-semibold text-white">Saved Backtest Runs</h2>
+                <p className="mt-1 text-sm text-gray-400">Previously completed and persisted engine runs.</p>
+              </div>
+              <button type="button" onClick={loadRuns} disabled={loadingRuns}
+                className="rounded-lg border border-white/10 px-3 py-2 text-xs text-gray-300 hover:bg-white/[0.05] disabled:opacity-50">
+                {loadingRuns ? "Refreshing..." : "Refresh Runs"}
+              </button>
+            </div>
+            {runs.length === 0 ? (
+              <p className="p-8 text-center text-sm text-gray-500">No saved backtest runs yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[650px] text-left text-xs">
+                  <thead className="bg-[#080d18]/60 text-gray-400">
+                    <tr>
+                      {["Run ID", "Strategy", "Instrument", "Timeframe", "Status", "Action"].map((heading) =>
+                        <th key={heading} className="px-4 py-3 font-medium">{heading}</th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05]">
+                    {runs.map((run) => (
+                      <tr key={run.run_id} className="hover:bg-white/[0.03]">
+                        <td className="px-4 py-3 font-mono text-gray-400">{run.run_id.slice(0, 8)}</td>
+                        <td className="px-4 py-3 text-gray-200">{run.strategy_id}</td>
+                        <td className="px-4 py-3">{run.symbol}</td>
+                        <td className="px-4 py-3">{run.timeframe}</td>
+                        <td className="px-4 py-3">{run.status}</td>
+                        <td className="px-4 py-3">
+                          <button type="button" onClick={() => inspectRun(run)}
+                            className="text-blue-300 hover:text-blue-200">View results</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </section>
 
           <p className="text-right text-[11px] text-gray-500">
-            Frontend preview · Sample values are not actual backtest results.
+            Historical data and saved results are retrieved from the backtesting API. All orders are simulated.
           </p>
         </div>
       </main>
