@@ -1,65 +1,59 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Sidebar from "./components/Sidebar";
 
 const DEFAULT_SYMBOL = "Volatility 25 Index";
 
-const marketData: Record<
-  string,
-  { bid: number; ask: number; previous: number; spread: number }
-> = {
-  "Volatility 10 Index": {
-    bid: 10432.18,
-    ask: 10433.02,
-    previous: 10420.64,
-    spread: 0.84,
-  },
-  "Volatility 25 Index": {
-    bid: 3092.452,
-    ask: 3093.405,
-    previous: 3088.72,
-    spread: 0.953,
-  },
-  "Volatility 50 Index": {
-    bid: 5821.64,
-    ask: 5822.91,
-    previous: 5812.32,
-    spread: 1.27,
-  },
-  "Volatility 75 Index": {
-    bid: 7241.82,
-    ask: 7243.26,
-    previous: 7228.45,
-    spread: 1.44,
-  },
-  "Volatility 100 Index": {
-    bid: 9182.31,
-    ask: 9184.12,
-    previous: 9168.77,
-    spread: 1.81,
-  },
+type Mt5Account = {
+  login: string | number;
+  name: string;
+  server: string;
+  company: string;
+  currency: string;
+  leverage: number;
+  balance: number;
+  equity: number;
+  profit: number;
+  margin: number;
+  free_margin: number;
+  margin_level: number;
+  daily_pnl: number;
 };
 
-const positions = [
-  {
-    ticket: "8210451",
-    symbol: "Volatility 25 Index",
-    direction: "BUY",
-    volume: 0.5,
-    open: 3088.42,
-    profit: 12.64,
-  },
-  {
-    ticket: "8210478",
-    symbol: "Volatility 75 Index",
-    direction: "SELL",
-    volume: 0.2,
-    open: 7250.18,
-    profit: -3.82,
-  },
-];
+type Mt5Position = {
+  ticket: string | number;
+  symbol: string;
+  type: number;
+  volume: number;
+  open_price: number;
+  current_price: number;
+  stop_loss: number;
+  take_profit: number;
+  profit: number;
+  swap: number;
+  time: string;
+};
+
+type Mt5Quote = {
+  symbol: string;
+  bid: number;
+  ask: number;
+  last: number;
+  spread: number;
+  time: string;
+};
+
+type Mt5Snapshot = {
+  connected: boolean;
+  received_at: string | null;
+  data: {
+    account: Mt5Account;
+    positions: Mt5Position[];
+    quotes: Mt5Quote[];
+  } | null;
+};
 
 const initialHistory = [
   {
@@ -147,29 +141,72 @@ function SectionHeading({
 
 export default function Home() {
   const [symbol, setSymbol] = useState(DEFAULT_SYMBOL);
-  const [refreshedAt, setRefreshedAt] = useState("Just now");
+  const [refreshedAt, setRefreshedAt] = useState("Waiting for MT5");
   const [refreshCount, setRefreshCount] = useState(0);
   const [history, setHistory] = useState(initialHistory);
+  const [snapshot, setSnapshot] = useState<Mt5Snapshot | null>(null);
+  const [connectionError, setConnectionError] = useState(false);
 
-  const market = marketData[symbol];
-  const change = market.bid - market.previous;
-  const changePercent = (change / market.previous) * 100;
+  const refreshLiveData = useCallback(async () => {
+    try {
+      const response = await fetch(
+        "http://127.0.0.1:8000/api/mt5/snapshot",
+        { cache: "no-store" }
+      );
 
-  const watchlist = useMemo(
-    () => Object.entries(marketData),
-    []
-  );
+      if (!response.ok) {
+        throw new Error(`MT5 API returned HTTP ${response.status}`);
+      }
 
-  function refreshSampleData() {
-    setRefreshCount((count) => count + 1);
-    setRefreshedAt(
-      new Date().toLocaleTimeString("en-GB", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      })
-    );
-  }
+      const result: Mt5Snapshot = await response.json();
+
+      setSnapshot(result);
+      setConnectionError(!result.connected);
+
+      if (result.connected) {
+        setRefreshCount((count) => count + 1);
+        setRefreshedAt(
+          new Date().toLocaleTimeString("en-GB", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })
+        );
+      }
+    } catch {
+      setConnectionError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLiveData();
+
+    const interval = window.setInterval(() => {
+      void refreshLiveData();
+    }, 2000);
+
+    return () => window.clearInterval(interval);
+  }, [refreshLiveData]);
+
+  const account = snapshot?.connected ? snapshot.data?.account : undefined;
+  const positions = snapshot?.connected
+    ? snapshot.data?.positions ?? []
+    : [];
+  const quotes = snapshot?.connected
+    ? snapshot.data?.quotes ?? []
+    : [];
+
+  const market = quotes.find((quote) => quote.symbol === symbol);
+  const watchlist = quotes.filter(
+    (quote, index) => index < 8 || quote.symbol === symbol
+  ).slice(0, 9);
+
+  const currency = account?.currency ?? "USD";
+  const latestPrice = market
+    ? market.last > 0
+      ? market.last
+      : market.bid
+    : null;
 
   function addSampleHistoryEntry() {
     const newEntry = {
@@ -181,6 +218,7 @@ export default function Home() {
       time: new Date().toLocaleString("en-GB"),
       result: "Local preview instruction",
     };
+
     setHistory((current) => [newEntry, ...current].slice(0, 8));
   }
 
@@ -202,15 +240,15 @@ export default function Home() {
               aria-label="Active symbol"
               className="rounded-lg border border-white/10 bg-[#111a29] px-3 py-2 text-xs text-slate-200 outline-none focus:border-blue-500"
             >
-              {Object.keys(marketData).map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
+              {quotes.length > 0 ? quotes.map((item) => (
+                <option key={item.symbol} value={item.symbol}>{item.symbol}</option>
+              )) : (
+                <option value={symbol}>{symbol}</option>
+              )}
             </select>
 
             <div className="rounded-lg border border-amber-400/20 bg-amber-400/[0.07] px-3 py-2 text-[10px] font-semibold tracking-wide text-amber-400">
-              DEMO ACCOUNT
+              {account?.server ?? "MT5 DISCONNECTED"}
             </div>
           </div>
         </header>
@@ -223,21 +261,23 @@ export default function Home() {
                 Trading Terminal Overview
               </h2>
               <p className="mt-1 text-sm text-slate-400">
-                Monitoring {symbol} · Account Currency: USD · Sample workspace
+                Monitoring {symbol} · Account Currency: {currency} · {account?.server ?? "Waiting for MT5"}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#111a29] px-3 py-2 text-xs text-slate-300">
-                <StatusDot color="bg-blue-400" />
-                Local preview data
+                <StatusDot color={snapshot?.connected && !connectionError ? "bg-emerald-400" : "bg-red-400"} />
+                {snapshot?.connected && !connectionError
+                  ? "MT5 Connected · Live data"
+                  : "MT5 Disconnected"}
               </div>
               <button
                 type="button"
-                onClick={refreshSampleData}
+                onClick={() => void refreshLiveData()}
                 className="rounded-lg border border-white/10 bg-[#111a29] px-3 py-2 text-xs text-slate-300 transition hover:border-blue-400/40 hover:text-white"
               >
-                Refresh sample
+                Refresh data
               </button>
             </div>
           </div>
@@ -247,40 +287,50 @@ export default function Home() {
             <SectionCard>
               <p className="text-xs text-slate-400">Account Balance</p>
               <p className="mt-3 text-2xl font-semibold tracking-tight">
-                {money(9998.86)}
+                {account ? money(account.balance, currency) : "—"}
               </p>
               <p className="mt-2 text-[11px] text-slate-500">
-                Day start equity: {money(10000)}
+                Login: {account?.login ?? "Unavailable"}
               </p>
             </SectionCard>
 
             <SectionCard>
-              <p className="text-xs text-slate-400">Equity & Floating P&amp;L</p>
+              <p className="text-xs text-slate-400">Equity</p>
               <p className="mt-3 text-2xl font-semibold tracking-tight">
-                {money(10007.68)}
+                {account ? money(account.equity, currency) : "—"}
               </p>
-              <p className="mt-2 text-[11px] text-emerald-400">
-                Floating: +{money(8.82)}
-              </p>
+              <div className="mt-3 border-t border-white/[0.07] pt-3">
+                <p className="text-[11px] text-slate-400">Total Open Trade Profit / Loss</p>
+                <p className={`mt-1 text-xl font-semibold tracking-tight ${
+                  (account?.profit ?? 0) >= 0
+                    ? "text-emerald-400"
+                    : "text-red-400"
+                }`}>
+                  {account ? money(account.profit, currency) : "—"}
+                </p>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Combined floating P&amp;L across open positions
+                </p>
+              </div>
             </SectionCard>
 
             <SectionCard>
               <p className="text-xs text-slate-400">Margin</p>
               <p className="mt-3 text-2xl font-semibold tracking-tight">
-                {money(9850.24)}
+                {account ? money(account.margin, currency) : "—"}
               </p>
               <p className="mt-2 text-[11px] text-slate-500">
-                Free margin · Used (derived): {money(157.44)}
+                Free margin: {account ? money(account.free_margin, currency) : "—"}
               </p>
             </SectionCard>
 
             <SectionCard>
               <p className="text-xs text-slate-400">Today&apos;s P&amp;L &amp; Activity</p>
-              <p className="mt-3 text-2xl font-semibold tracking-tight text-emerald-400">
-                +{money(7.68)}
+              <p className="mt-3 text-2xl font-semibold tracking-tight text-slate-300">
+                Not verified
               </p>
               <p className="mt-2 text-[11px] text-slate-500">
-                3 trades today · 2 open
+                {positions.length} open positions · Daily deal history not connected
               </p>
             </SectionCard>
           </div>
@@ -290,7 +340,7 @@ export default function Home() {
             <SectionCard>
               <SectionHeading
                 title="Market Overview"
-                subtitle={`${symbol} · Sample tick & latest M15 candle`}
+                subtitle={`${symbol} · Live MT5 quote`}
                 action={
                   <Link
                     href="/market"
@@ -306,39 +356,34 @@ export default function Home() {
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs text-slate-400">Bid / Ask</p>
                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                      Sample
+                      {market ? "MT5" : "Unavailable"}
                     </span>
                   </div>
                   <p className="mt-2 font-mono text-lg font-semibold text-white">
-                    {price(market.bid)} / {price(market.ask)}
+                    {market ? `${latestPrice !== null ? price(latestPrice) : "—"} / ${price(market.ask)}` : "—"}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Sample market quote
+                    {market ? `Quote time: ${market.time}` : "Waiting for selected instrument quote"}
                   </p>
                 </div>
 
                 <div className="rounded-lg border border-white/[0.06] bg-[#0c1422] p-4">
-                  <p className="text-xs text-slate-400">Latest M15 Close</p>
+                  <p className="text-xs text-slate-400">Last / Bid Price</p>
                   <p className="mt-2 font-mono text-lg font-semibold text-white">
-                    {price(market.bid)}
+                    {market ? price(market.bid) : "—"}
                   </p>
-                  <p
-                    className={`mt-1 text-[11px] ${
-                      change >= 0 ? "text-emerald-400" : "text-red-400"
-                    }`}
-                  >
-                    {change >= 0 ? "+" : ""}
-                    {changePercent.toFixed(2)}% vs previous M15
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {market ? `MT5 quote · ${market.time}` : "No quote available"}
                   </p>
                 </div>
 
                 <div className="rounded-lg border border-white/[0.06] bg-[#0c1422] p-4">
                   <p className="text-xs text-slate-400">Spread (Price)</p>
                   <p className="mt-2 font-mono text-lg font-semibold text-white">
-                    {market.spread.toFixed(3)}
+                    {market ? market.spread.toFixed(5) : "—"}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Indicative sample spread
+                    Reported MT5 spread
                   </p>
                 </div>
               </div>
@@ -353,21 +398,21 @@ export default function Home() {
               <div className="mt-5 space-y-3 rounded-lg border border-white/[0.07] bg-[#0c1422] p-4 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-400">Account mode</span>
-                  <span className="font-medium text-slate-200">DEMO</span>
+                  <span className="font-medium text-slate-200">{account?.server ?? "Unavailable"}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Trading permission</span>
-                  <span className="font-medium text-emerald-400">
-                    Enabled in sample
+                  <span className="font-medium text-slate-400">
+                    Not provided by read-only feed
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Data source</span>
-                  <span className="font-medium text-blue-400">Local sample</span>
+                  <span className="font-medium text-blue-400">{account ? "MetaTrader 5" : "Unavailable"}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Configured strategy</span>
-                  <span className="text-slate-200">Multi-timeframe SMC</span>
+                  <span className="text-slate-200">Managed on Strategies page</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Automated loop</span>
@@ -382,7 +427,7 @@ export default function Home() {
             <SectionCard>
               <SectionHeading
                 title="Open MT5 Positions"
-                subtitle="Illustrative positions for the interface preview"
+                subtitle="Live open positions reported by MetaTrader 5"
                 action={
                   <span className="text-xs text-slate-400">
                     {positions.length} open
@@ -390,9 +435,9 @@ export default function Home() {
                 }
               />
 
-              <div className="mt-4 overflow-x-auto">
+              <div className="mt-4 max-h-[320px] overflow-auto">
                 <table className="w-full min-w-[500px] text-left text-xs">
-                  <thead className="border-b border-white/[0.07] text-slate-400">
+                  <thead className="sticky top-0 z-[1] border-b border-white/[0.07] bg-[#111a29] text-slate-400">
                     <tr>
                       <th className="py-2 pr-3 font-medium">Ticket</th>
                       <th className="py-2 pr-3 font-medium">Symbol</th>
@@ -413,18 +458,18 @@ export default function Home() {
                         </td>
                         <td
                           className={`py-2.5 pr-3 ${
-                            position.direction === "BUY"
+                            position.type === 0
                               ? "text-emerald-400"
                               : "text-red-400"
                           }`}
                         >
-                          {position.direction}
+                          {position.type === 0 ? "BUY" : "SELL"}
                         </td>
                         <td className="py-2.5 pr-3 text-slate-300">
                           {position.volume.toFixed(2)}
                         </td>
                         <td className="py-2.5 pr-3 font-mono text-slate-300">
-                          {price(position.open)}
+                          {price(position.open_price)}
                         </td>
                         <td
                           className={`py-2.5 font-medium ${
@@ -445,37 +490,37 @@ export default function Home() {
             <SectionCard>
               <SectionHeading
                 title="Market Ticks"
-                subtitle="Sample prices across the synthetic indices watchlist"
+                subtitle="Live MT5 quotes · Showing up to 9 instruments"
                 action={
                   <span className="text-xs text-slate-400">
-                    {watchlist.length} symbols
+                    {quotes.length} symbols
                   </span>
                 }
               />
 
-              <div className="mt-4 space-y-3">
-                {watchlist.map(([name, item]) => (
+              <div className="mt-4 max-h-[320px] space-y-3 overflow-y-auto pr-2">
+                {watchlist.map((item) => (
                   <button
                     type="button"
-                    key={name}
-                    onClick={() => setSymbol(name)}
+                    key={item.symbol}
+                    onClick={() => setSymbol(item.symbol)}
                     className={`flex w-full items-center justify-between border-b border-white/[0.05] pb-3 text-left last:border-0 last:pb-0 ${
-                      symbol === name ? "rounded-md bg-blue-500/[0.06] px-2" : ""
+                      symbol === item.symbol ? "rounded-md bg-blue-500/[0.06] px-2" : ""
                     }`}
                   >
                     <div>
                       <div className="flex items-center gap-2">
                         <p className="text-sm font-medium text-slate-200">
-                          {name}
+                          {item.symbol}
                         </p>
-                        {symbol === name && (
+                        {symbol === item.symbol && (
                           <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] text-blue-400">
                             Selected
                           </span>
                         )}
                       </div>
                       <p className="mt-0.5 text-[11px] text-slate-500">
-                        Local sample quote
+                        MT5 quote · {item.time}
                       </p>
                     </div>
                     <div className="text-right font-mono text-xs">
@@ -571,8 +616,8 @@ export default function Home() {
           </SectionCard>
 
           <p className="text-center text-[11px] text-slate-600">
-            Sample workspace · Refreshes and table interactions are local to this page
-            · Refresh #{refreshCount} · Last refreshed: {refreshedAt}
+            Read-only MT5 data · Auto-refresh every 2 seconds
+            · Successful refreshes: {refreshCount} · Last checked: {refreshedAt}
           </p>
         </div>
       </section>
