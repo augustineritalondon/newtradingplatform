@@ -17,94 +17,7 @@ type Strategy = {
 };
 
 const strategies: Strategy[] = [
-  {
-    id: "smc",
-    name: "Multi-Timeframe SMC",
-    category: "Smart Money Concepts",
-    status: "Available",
-    description:
-      "Uses H4 for directional bias and configurable M15 or M5 entry modes with market structure, liquidity, order blocks and fair value gaps.",
-    timeframes: ["H4", "M15", "M5"],
-    indicators: [
-      "EMA 20", "EMA 50", "RSI", "MACD", "ATR", "Stochastic", "ADX",
-      "BOS", "CHoCH", "Order Blocks", "Fair Value Gaps",
-      "Liquidity Sweeps", "Premium / Discount", "Inducement",
-    ],
-    entryConditions: [
-      "H4 establishes the directional market bias: BULLISH, BEARISH, or NEUTRAL.",
-      "M15 identifies a valid SMC setup aligned with H4 bias using structure, liquidity, and zones.",
-      "In M15 Entry mode, M15 generates the entry signal directly upon candle close.",
-      "In M5 Entry mode, M5 confirms the setup with structure, indicators, and zone interaction.",
-      "Risk management checks must approve the trade.",
-    ],
-    exitConditions: [
-      "Stop loss protects the position.",
-      "Take profit is determined by trade management rules.",
-      "Position management monitors the open trade.",
-    ],
-  },
-  {
-    id: "ema_flow",
-    name: "EMA Flow",
-    category: "H4 Directional Flow",
-    status: "Available",
-    description:
-      "Uses H4 EMA20 and EMA50 alignment, slope and ATR-normalized separation to classify market direction. M5 or M15 provides entry timeframe indicator context.",
-    timeframes: ["H4", "M5", "M15"],
-    indicators: [
-      "H4 EMA 20", "H4 EMA 50", "H4 ATR 14",
-      "Entry EMA 9", "Entry EMA 20", "Entry EMA 50",
-    ],
-    entryConditions: [
-      "H4 determines BULLISH_FLOW, BEARISH_FLOW or NO_FLOW.",
-      "Bullish flow permits BUY direction only; bearish flow permits SELL direction only.",
-      "NO_FLOW means no new entries are permitted.",
-      "The selected M5 or M15 timeframe provides EMA9, EMA20 and EMA50 context. Exact entry rules have not yet been defined.",
-    ],
-    exitConditions: [
-      "Entry and exit rules have not yet been defined.",
-      "An H4 flow change does not automatically close an existing position.",
-    ],
-  },
-  {
-    id: "trend",
-    name: "Trend Following",
-    category: "Trend Analysis",
-    status: "Coming Soon",
-    description:
-      "Identifies sustained bullish or bearish market trends using moving averages, momentum and trend-strength confirmation.",
-    timeframes: ["H1", "M15", "M5"],
-    indicators: ["EMA", "RSI", "ADX", "MACD"],
-    entryConditions: [
-      "Identify a clear market trend.",
-      "Confirm trend strength.",
-      "Wait for a suitable entry opportunity.",
-    ],
-    exitConditions: [
-      "Exit when trend conditions become invalid.",
-      "Apply configured stop loss and take profit.",
-    ],
-  },
-  {
-    id: "breakout",
-    name: "Breakout Strategy",
-    category: "Price Action",
-    status: "Coming Soon",
-    description:
-      "Looks for confirmed breaks of important price levels with volatility and momentum confirmation.",
-    timeframes: ["H1", "M15", "M5"],
-    indicators: ["ATR", "Bollinger Bands", "Price Structure"],
-    entryConditions: [
-      "Identify an important support or resistance level.",
-      "Wait for a confirmed breakout.",
-      "Check momentum and volatility.",
-    ],
-    exitConditions: [
-      "Use stop loss to protect against failed breakouts.",
-      "Exit at configured profit targets or invalidation.",
-    ],
-  },
-  {
+{
     id: "scalping",
     name: "Scalping Strategy",
     category: "Short-Term Trading",
@@ -123,9 +36,7 @@ const strategies: Strategy[] = [
       "Close positions according to configured targets or exit signals.",
     ],
   },
-];
-
-function Panel({
+];function Panel({
   title,
   children,
 }: {
@@ -133,7 +44,7 @@ function Panel({
   children: ReactNode;
 }) {
   return (
-    <div className="mt-8 border-t border-white/[0.07] pt-7">
+    <div className="mt-8 border-t border-white/[0.09] pt-7">
       <h3 className="text-sm font-semibold">{title}</h3>
       {children}
     </div>
@@ -141,7 +52,7 @@ function Panel({
 }
 
 export default function StrategiesPage() {
-  const [selectedId, setSelectedId] = useState("smc");
+  const [selectedId, setSelectedId] = useState("scalping");
   const [activatedId, setActivatedId] = useState<string | null>(null);
 
   const [smcTimeframe, setSmcTimeframe] = useState<"M15" | "M5">("M5");
@@ -174,9 +85,9 @@ export default function StrategiesPage() {
     <>
       <Sidebar />
       <main className="min-h-screen bg-[#080d18] text-white lg:ml-[250px]">
-      <header className="border-b border-white/[0.06] px-6 py-6 lg:px-10">
+      <header className="border-b border-white/[0.08] bg-gradient-to-r from-[#101a2b] via-[#0c1524] to-[#080d18] px-6 py-7 lg:px-10">
         <p className="text-sm text-gray-500">Trading configuration</p>
-        <h1 className="mt-1 text-2xl font-semibold">Strategies</h1>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight text-white">Strategies</h1>
         <p className="mt-2 text-sm text-gray-400">
           Explore, configure and manage your automated trading strategies.
         </p>
@@ -184,12 +95,12 @@ export default function StrategiesPage() {
 
       <div className="grid lg:h-[calc(100vh-110px)] lg:grid-cols-[minmax(260px,0.85fr)_minmax(0,1.65fr)] lg:overflow-hidden">
         {/* STRATEGY LIBRARY */}
-        <aside className="min-h-0 border-b border-white/[0.06] bg-[#0b1220] p-5 lg:h-full lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-6">
+        <aside className="min-h-0 border-b border-white/[0.08] bg-[#0c1524] p-5 lg:h-full lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-6">
           <div className="mb-5">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold">Strategy library</h2>
               <span className="text-xs text-gray-500">
-                {strategies.length} strategies
+                {strategies.length} {strategies.length === 1 ? "strategy" : "strategies"}
               </span>
             </div>
             <p className="mt-1 text-xs text-gray-500">
@@ -211,10 +122,10 @@ export default function StrategiesPage() {
                     setSelectedId(strategy.id);
                     setConfigMessage("");
                   }}
-                  className={`w-full rounded-xl border p-4 text-left transition ${
+                  className={`w-full rounded-xl border p-5 text-left shadow-sm transition duration-200 ${
                     selected
-                      ? "border-blue-500/50 bg-blue-500/[0.09]"
-                      : "border-white/[0.07] bg-[#101827] hover:border-white/[0.15]"
+                      ? "border-blue-400/40 bg-gradient-to-br from-[#172b46] to-[#111d30] shadow-lg shadow-blue-950/20"
+                      : "border-white/[0.08] bg-[#111c2d] hover:border-white/[0.18] hover:bg-[#142137]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -258,7 +169,7 @@ export default function StrategiesPage() {
             })}
           </div>
 
-          <div className="mt-6 rounded-xl border border-dashed border-white/[0.12] p-4">
+          <div className="mt-6 rounded-xl border border-dashed border-white/[0.14] bg-white/[0.015] p-4">
             <p className="text-sm font-medium text-gray-300">More strategies</p>
             <p className="mt-1 text-xs leading-5 text-gray-500">
               Additional strategies can be added to this library as the trading
@@ -268,7 +179,7 @@ export default function StrategiesPage() {
         </aside>
 
         {/* STRATEGY DETAILS */}
-        <section className="min-h-0 min-w-0 p-5 lg:h-full lg:overflow-y-auto lg:p-8">
+        <section className="min-h-0 min-w-0 bg-[#080d18] p-5 lg:h-full lg:overflow-y-auto lg:p-8">
           <div className="mx-auto max-w-4xl">
             <div className="mb-7 flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -296,7 +207,7 @@ export default function StrategiesPage() {
               </span>
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#101827] p-6">
+            <div className="rounded-2xl border border-white/[0.09] bg-gradient-to-br from-[#142034] to-[#0e1726] p-6 shadow-xl shadow-black/10">
               <h3 className="text-sm font-semibold">Overview</h3>
               <p className="mt-3 text-sm leading-7 text-gray-400">
                 {selectedStrategy.description}

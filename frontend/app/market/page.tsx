@@ -77,14 +77,12 @@ function formatPrice(value: number | null | undefined) {
 }
 
 export default function MarketPage() {
-  const [selected, setSelected] = useState<string[]>(["Volatility 25 Index"]);
   const [activeInstrument, setActiveInstrument] = useState("Volatility 25 Index");
+  const [instrumentDropdownOpen, setInstrumentDropdownOpen] = useState(false);
   const [timeframe, setTimeframe] = useState("M15");
   const [lastUpdated, setLastUpdated] = useState(() => new Date().toLocaleTimeString());
 
-  const activeName = selected.includes(activeInstrument)
-    ? activeInstrument
-    : selected[0] ?? "No instrument selected";
+  const activeName = activeInstrument;
 
   const instrument = INSTRUMENTS.find((item) => item.name === activeName);
 
@@ -104,21 +102,6 @@ export default function MarketPage() {
       ask: marketPrice + spread / 2,
     };
   }, [instrument, marketPrice]);
-
-  function toggleInstrument(name: string) {
-    setSelected((current) => {
-      if (current.includes(name)) {
-        const next = current.filter((item) => item !== name);
-        if (activeInstrument === name && next.length > 0) {
-          setActiveInstrument(next[0]);
-        }
-        return next;
-      }
-
-      if (current.length === 0) setActiveInstrument(name);
-      return [...current, name];
-    });
-  }
 
   function refreshSample() {
     setLastUpdated(new Date().toLocaleTimeString());
@@ -169,80 +152,115 @@ export default function MarketPage() {
           </div>
 
           <div className="rounded-xl border border-white/[0.07] bg-[#111a29] p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h3 className="font-semibold">Available Instruments</h3>
+                <h3 className="font-semibold">Active Instrument</h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Select the synthetic indices you want to monitor.
+                  Select the instrument you want to monitor.
                 </p>
               </div>
-              <span className="rounded-md bg-blue-500/10 px-3 py-1.5 text-xs text-blue-400">
-                {selected.length} selected
+
+              <span className="rounded-md border border-blue-400/20 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-400">
+                {instrument?.category ?? "Market"}
               </span>
             </div>
 
-            <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {INSTRUMENTS.map((item) => {
-                const isSelected = selected.includes(item.name);
+            <div className="mt-4">
+              <div className="relative">
+                <label
+                  id="market-instrument-label"
+                  className="mb-2 block text-xs font-medium text-slate-400"
+                >
+                  Available Instruments
+                </label>
 
-                return (
-                  <button
-                    key={item.name}
-                    type="button"
-                    onClick={() => toggleInstrument(item.name)}
-                    className={`rounded-lg border p-4 text-left transition ${
-                      isSelected
-                        ? "border-blue-400/40 bg-blue-500/[0.08]"
-                        : "border-white/[0.07] bg-[#0c1422] hover:border-white/20"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-400">
-                        {item.category.toUpperCase()}
-                      </span>
-                      <span
-                        className={`flex h-5 w-5 items-center justify-center rounded border text-xs ${
-                          isSelected
-                            ? "border-blue-400 bg-blue-500 text-white"
-                            : "border-slate-600 text-transparent"
-                        }`}
-                      >
-                        ✓
-                      </span>
-                    </div>
-
-                    <p className="mt-4 text-sm font-medium">{item.name}</p>
-                    <p className="mt-1 text-xs text-slate-500">{item.category} market</p>
-                    <p
-                      className={`mt-4 text-[10px] font-medium ${
-                        isSelected ? "text-blue-400" : "text-slate-500"
-                      }`}
-                    >
-                      {isSelected ? "SELECTED FOR MONITORING" : "NOT SELECTED"}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-5 rounded-lg border border-white/[0.06] bg-[#0c1422] p-4">
-              <p className="text-xs font-medium text-slate-300">Selected instruments</p>
-              {selected.length > 0 ? (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {selected.map((name) => (
-                    <span
-                      key={name}
-                      className="rounded-md border border-blue-400/20 bg-blue-500/10 px-3 py-2 text-xs text-blue-300"
-                    >
-                      {name}
+                <button
+                  type="button"
+                  aria-labelledby="market-instrument-label"
+                  aria-haspopup="listbox"
+                  aria-expanded={instrumentDropdownOpen}
+                  onClick={() => setInstrumentDropdownOpen((open) => !open)}
+                  className="flex w-full items-center justify-between gap-3 rounded-lg border border-white/[0.1] bg-[#0c1422] px-4 py-3 text-left text-sm text-slate-100 outline-none transition hover:border-blue-400/40 focus:border-blue-400/50 focus:ring-2 focus:ring-blue-400/10"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">
+                      {activeInstrument}
                     </span>
-                  ))}
-                </div>
-              ) : (
-                <p className="mt-2 text-xs text-slate-500">
-                  No instruments selected. Choose an instrument above.
-                </p>
-              )}
+                    <span className="mt-1 block text-xs text-slate-500">
+                      {instrument?.category ?? "Market"}
+                    </span>
+                  </span>
+
+                  <svg
+                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                      instrumentDropdownOpen ? "rotate-180" : ""
+                    }`}
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="m5 7.5 5 5 5-5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+
+                {instrumentDropdownOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Available instruments"
+                    className="absolute left-0 right-0 z-30 mt-2 max-h-72 overflow-y-auto rounded-lg border border-white/10 bg-[#111a29] p-2 shadow-2xl shadow-black/40"
+                  >
+                    {INSTRUMENTS.map((item) => {
+                      const isActive = item.name === activeInstrument;
+
+                      return (
+                        <button
+                          key={item.name}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            setActiveInstrument(item.name);
+                            setInstrumentDropdownOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between gap-3 rounded-md px-3 py-3 text-left text-sm transition ${
+                            isActive
+                              ? "bg-blue-500/15 text-blue-300"
+                              : "text-slate-300 hover:bg-white/[0.06] hover:text-white"
+                          }`}
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate font-medium">
+                              {item.name}
+                            </span>
+                            <span className="mt-1 block text-xs text-slate-500">
+                              {item.category ?? "Market"}
+                            </span>
+                          </span>
+
+                          {isActive && (
+                            <span className="shrink-0 text-xs text-blue-400">
+                              Selected
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <p className="mt-2 text-xs text-slate-500">
+                {INSTRUMENTS.length} instruments available · Currently viewing{" "}
+                <span className="font-medium text-blue-300">
+                  {activeName}
+                </span>
+              </p>
             </div>
           </div>
 
@@ -294,8 +312,10 @@ export default function MarketPage() {
                 </div>
 
                 <div className="border-b border-white/[0.06] pb-3">
-                  <p className="text-xs text-slate-500">Selected instruments</p>
-                  <p className="mt-1 text-sm font-medium">{selected.length}</p>
+                  <p className="text-xs text-slate-500">Instrument category</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {instrument?.category ?? "Unavailable"}
+                  </p>
                 </div>
 
                 <div className="border-b border-white/[0.06] pb-3">
