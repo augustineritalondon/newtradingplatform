@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Sidebar from "../components/Sidebar";
 
 type Outcome = "WIN" | "LOSS" | "BREAKEVEN";
@@ -40,217 +40,6 @@ type Trade = {
   comment: string;
   deals: Deal[];
 };
-
-const SAMPLE_TRADES: Trade[] = [
-  {
-    trade_id: "trade-1001",
-    position_id: 8412051,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 25 Index",
-    direction: "BUY",
-    volume: 0.5,
-    entry_price: 3090.250,
-    exit_price: 3102.850,
-    gross_profit: 12.60,
-    commission: -0.20,
-    swap: 0,
-    fee: 0,
-    net_profit: 12.40,
-    outcome: "WIN",
-    open_time: "2026-12-21T08:15:00",
-    close_time: "2026-12-21T09:02:00",
-    duration_seconds: 2820,
-    magic: 20261205,
-    comment: "SMC bullish setup",
-    deals: [
-      { deal_ticket: 91001, entry_type: "IN", deal_type: "BUY", volume: 0.5, price: 3090.250, profit: 0, commission: -0.10, fee: 0 },
-      { deal_ticket: 91002, entry_type: "OUT", deal_type: "BUY", volume: 0.5, price: 3102.850, profit: 12.60, commission: -0.10, fee: 0 },
-    ],
-  },
-  {
-    trade_id: "trade-1002",
-    position_id: 8412044,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 75 Index",
-    direction: "SELL",
-    volume: 0.5,
-    entry_price: 5820.400,
-    exit_price: 5831.100,
-    gross_profit: -10.70,
-    commission: -0.20,
-    swap: 0,
-    fee: 0,
-    net_profit: -10.90,
-    outcome: "LOSS",
-    open_time: "2026-12-20T15:20:00",
-    close_time: "2026-12-20T16:05:00",
-    duration_seconds: 2700,
-    magic: 20261205,
-    comment: "SMC bearish setup",
-    deals: [
-      { deal_ticket: 90991, entry_type: "IN", deal_type: "SELL", volume: 0.5, price: 5820.400, profit: 0, commission: -0.10, fee: 0 },
-      { deal_ticket: 90992, entry_type: "OUT", deal_type: "SELL", volume: 0.5, price: 5831.100, profit: -10.70, commission: -0.10, fee: 0 },
-    ],
-  },
-  {
-    trade_id: "trade-1003",
-    position_id: 8411990,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 25 Index",
-    direction: "SELL",
-    volume: 0.5,
-    entry_price: 3110.500,
-    exit_price: 3098.200,
-    gross_profit: 12.30,
-    commission: -0.20,
-    swap: 0,
-    fee: 0,
-    net_profit: 12.10,
-    outcome: "WIN",
-    open_time: "2026-12-19T10:30:00",
-    close_time: "2026-12-19T11:18:00",
-    duration_seconds: 2880,
-    magic: 20261205,
-    comment: "EMA Flow confirmation",
-    deals: [
-      { deal_ticket: 90901, entry_type: "IN", deal_type: "SELL", volume: 0.5, price: 3110.500, profit: 0, commission: -0.10, fee: 0 },
-      { deal_ticket: 90902, entry_type: "OUT", deal_type: "SELL", volume: 0.5, price: 3098.200, profit: 12.30, commission: -0.10, fee: 0 },
-    ],
-  },
-  {
-    trade_id: "trade-1004",
-    position_id: 8411902,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 50 Index",
-    direction: "BUY",
-    volume: 0.5,
-    entry_price: 4210.000,
-    exit_price: 4210.000,
-    gross_profit: 0,
-    commission: 0,
-    swap: 0,
-    fee: 0,
-    net_profit: 0,
-    outcome: "BREAKEVEN",
-    open_time: "2026-12-18T13:00:00",
-    close_time: "2026-12-18T13:12:00",
-    duration_seconds: 720,
-    magic: 20261205,
-    comment: "Protected exit",
-    deals: [
-      { deal_ticket: 90811, entry_type: "IN", deal_type: "BUY", volume: 0.5, price: 4210, profit: 0, commission: 0, fee: 0 },
-      { deal_ticket: 90812, entry_type: "OUT", deal_type: "BUY", volume: 0.5, price: 4210, profit: 0, commission: 0, fee: 0 },
-    ],
-  },
-  {
-    trade_id: "trade-1005",
-    position_id: 8411820,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 25 Index",
-    direction: "BUY",
-    volume: 1,
-    entry_price: 3075.300,
-    exit_price: 3088.900,
-    gross_profit: 13.60,
-    commission: -0.40,
-    swap: 0,
-    fee: 0,
-    net_profit: 13.20,
-    outcome: "WIN",
-    open_time: "2026-12-17T08:40:00",
-    close_time: "2026-12-17T09:25:00",
-    duration_seconds: 2700,
-    magic: 20261205,
-    comment: "SMC liquidity sweep",
-    deals: [
-      { deal_ticket: 90771, entry_type: "IN", deal_type: "BUY", volume: 1, price: 3075.3, profit: 0, commission: -0.20, fee: 0 },
-      { deal_ticket: 90772, entry_type: "OUT", deal_type: "BUY", volume: 1, price: 3088.9, profit: 13.6, commission: -0.20, fee: 0 },
-    ],
-  },
-  {
-    trade_id: "trade-1006",
-    position_id: 8411735,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 75 Index",
-    direction: "SELL",
-    volume: 0.5,
-    entry_price: 5900.800,
-    exit_price: 5912.400,
-    gross_profit: -11.60,
-    commission: -0.20,
-    swap: 0,
-    fee: 0,
-    net_profit: -11.80,
-    outcome: "LOSS",
-    open_time: "2026-12-16T14:10:00",
-    close_time: "2026-12-16T15:00:00",
-    duration_seconds: 3000,
-    magic: 20261205,
-    comment: "EMA Flow setup",
-    deals: [
-      { deal_ticket: 90691, entry_type: "IN", deal_type: "SELL", volume: 0.5, price: 5900.8, profit: 0, commission: -0.10, fee: 0 },
-      { deal_ticket: 90692, entry_type: "OUT", deal_type: "SELL", volume: 0.5, price: 5912.4, profit: -11.6, commission: -0.10, fee: 0 },
-    ],
-  },
-  {
-    trade_id: "trade-1007",
-    position_id: 8411650,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 25 Index",
-    direction: "SELL",
-    volume: 0.5,
-    entry_price: 3130.100,
-    exit_price: 3118.500,
-    gross_profit: 11.60,
-    commission: -0.20,
-    swap: 0,
-    fee: 0,
-    net_profit: 11.40,
-    outcome: "WIN",
-    open_time: "2026-12-15T11:00:00",
-    close_time: "2026-12-15T11:42:00",
-    duration_seconds: 2520,
-    magic: 20261205,
-    comment: "SMC bearish confirmation",
-    deals: [
-      { deal_ticket: 90611, entry_type: "IN", deal_type: "SELL", volume: 0.5, price: 3130.1, profit: 0, commission: -0.10, fee: 0 },
-      { deal_ticket: 90612, entry_type: "OUT", deal_type: "SELL", volume: 0.5, price: 3118.5, profit: 11.6, commission: -0.10, fee: 0 },
-    ],
-  },
-  {
-    trade_id: "trade-1008",
-    position_id: 8411588,
-    account_login: 10024567,
-    account_server: "Deriv-Demo",
-    symbol: "Volatility 50 Index",
-    direction: "BUY",
-    volume: 0.5,
-    entry_price: 4180.000,
-    exit_price: 4191.500,
-    gross_profit: 11.50,
-    commission: -0.20,
-    swap: 0,
-    fee: 0,
-    net_profit: 11.30,
-    outcome: "WIN",
-    open_time: "2026-12-14T09:15:00",
-    close_time: "2026-12-14T10:10:00",
-    duration_seconds: 3300,
-    magic: 20261205,
-    comment: "Trend continuation",
-    deals: [
-      { deal_ticket: 90551, entry_type: "IN", deal_type: "BUY", volume: 0.5, price: 4180, profit: 0, commission: -0.10, fee: 0 },
-      { deal_ticket: 90552, entry_type: "OUT", deal_type: "BUY", volume: 0.5, price: 4191.5, profit: 11.5, commission: -0.10, fee: 0 },
-    ],
-  },
-];
 
 const PAGE_SIZE = 5;
 
@@ -328,7 +117,12 @@ function SummaryCard({
 }
 
 export default function HistoryPage() {
-  const [trades] = useState<Trade[]>(SAMPLE_TRADES);
+  const [trades, setTrades] = useState<Trade[]>([]);
+  const [historyConnected, setHistoryConnected] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState("");
+  const [historyReceivedAt, setHistoryReceivedAt] = useState<string | null>(null);
+  const [rawDealCount, setRawDealCount] = useState(0);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [symbolFilter, setSymbolFilter] = useState("");
@@ -337,6 +131,57 @@ export default function HistoryPage() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selectedTrade, setSelectedTrade] = useState<Trade | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadTradeHistory() {
+      try {
+        const response = await fetch(
+          "http://127.0.0.1:8000/api/mt5/history",
+          { cache: "no-store" }
+        );
+
+        if (!response.ok) {
+          throw new Error(`History API returned HTTP ${response.status}`);
+        }
+
+        const data: {
+          connected: boolean;
+          received_at: string | null;
+          deal_count: number;
+          count: number;
+          trades: Trade[];
+        } = await response.json();
+
+        if (!active) return;
+
+        setTrades(Array.isArray(data.trades) ? data.trades : []);
+        setHistoryConnected(Boolean(data.connected));
+        setHistoryReceivedAt(data.received_at ?? null);
+        setRawDealCount(Number(data.deal_count) || 0);
+        setHistoryError("");
+        setPage(1);
+        setHistoryLoading(false);
+      } catch (error) {
+        if (!active) return;
+
+        setHistoryError(
+          error instanceof Error ? error.message : "Could not load MT5 history."
+        );
+        setHistoryConnected(false);
+        setHistoryLoading(false);
+      }
+    }
+
+    loadTradeHistory();
+    const interval = window.setInterval(loadTradeHistory, 15000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
 
   const availableSymbols = useMemo(
     () => Array.from(new Set(trades.map((trade) => trade.symbol))),
@@ -430,8 +275,12 @@ export default function HistoryPage() {
               <h1 className="text-2xl font-bold tracking-tight text-white">
                 MT5 Trade History
               </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-500/10 text-blue-300 border border-blue-500/25">
-                Sample Data · Preview
+              <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${
+                historyConnected
+                  ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                  : "bg-amber-500/10 text-amber-300 border-amber-500/25"
+              }`}>
+                {historyConnected ? "MT5 Connected" : "MT5 Disconnected"}
               </span>
             </div>
             <p className="text-sm text-slate-400 mt-1">
@@ -454,19 +303,32 @@ export default function HistoryPage() {
         <section className="mt-5 rounded-xl border border-slate-800 bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-4 text-slate-300">
             <span>
-              Data Status: <strong className="text-blue-300">Local Preview</strong>
+              Data Status:{" "}
+              <strong className={historyConnected ? "text-emerald-300" : "text-amber-300"}>
+                {historyConnected ? "Connected" : historyLoading ? "Loading" : "Disconnected"}
+              </strong>
             </span>
             <span className="text-slate-400">
-              Data Source: <span className="text-slate-200">Sample records</span>
+              Data Source: <span className="text-slate-200">MT5 Account History</span>
             </span>
             <span className="text-slate-400">
-              Sample Deals: <span className="text-slate-200 font-mono">{trades.reduce((sum, trade) => sum + trade.deals.length, 0)}</span>
+              Raw Deals: <span className="text-slate-200 font-mono">{rawDealCount}</span>
             </span>
             <span className="text-slate-400">
               Closed Positions: <span className="text-slate-200 font-mono">{trades.length}</span>
             </span>
+            {historyReceivedAt && (
+              <span className="text-slate-400">
+                Last Update:{" "}
+                <span className="text-slate-200">
+                  {new Date(historyReceivedAt).toLocaleString()}
+                </span>
+              </span>
+            )}
           </div>
-          <span className="text-amber-300">Not connected to MT5</span>
+          <span className={historyConnected ? "text-emerald-300" : "text-amber-300"}>
+            {historyConnected ? "Live MT5 history feed" : historyError || "Waiting for MT5 history"}
+          </span>
         </section>
 
         <section className="mt-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -565,8 +427,20 @@ export default function HistoryPage() {
 
           {visibleTrades.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-800 bg-[#0a101d] p-10 text-center space-y-1">
-              <div className="text-sm font-medium text-slate-300">No closed trades found</div>
-              <div className="text-xs text-slate-400">Try changing or resetting your filters.</div>
+              <div className="text-sm font-medium text-slate-300">
+                {historyLoading
+                  ? "Loading MT5 trade history..."
+                  : historyError
+                    ? "Unable to load MT5 trade history"
+                    : trades.length === 0
+                      ? "No closed MT5 positions received"
+                      : "No closed trades found"}
+              </div>
+              <div className="text-xs text-slate-400">
+                {historyError || (trades.length > 0
+                  ? "Try changing or resetting your filters."
+                  : "The page refreshes MT5 history automatically every 15 seconds.")}
+              </div>
             </div>
           ) : (
             <div className="overflow-x-auto">
