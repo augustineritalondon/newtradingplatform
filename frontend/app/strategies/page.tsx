@@ -4,6 +4,8 @@ import Sidebar from "../components/Sidebar";
 
 import { useEffect, useState, type ReactNode } from "react";
 
+const API_BASE = "http://127.0.0.1:8000";
+
 type Strategy = {
   id: string;
   name: string;
@@ -65,28 +67,51 @@ export default function StrategiesPage() {
     useState<"M5" | "M15">("M5");
 
   const [configMessage, setConfigMessage] = useState("");
+  const [configBusy, setConfigBusy] = useState(false);
   const [profitTargetUsd, setProfitTargetUsd] = useState("5");
   const [positionsPerSignal, setPositionsPerSignal] = useState("1");
   const [lotSizeMode, setLotSizeMode] = useState<"minimum" | "custom">("minimum");
   const [customLotSize, setCustomLotSize] = useState("0.01");
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("emaScalpV1Settings");
-      if (!saved) return;
-      const settings = JSON.parse(saved);
-      if (settings.profitTargetUsd != null) setProfitTargetUsd(String(settings.profitTargetUsd));
-      if (settings.positionsPerSignal != null) setPositionsPerSignal(String(settings.positionsPerSignal));
-      if (settings.lotSizeMode === "minimum" || settings.lotSizeMode === "custom") {
-        setLotSizeMode(settings.lotSizeMode);
+    let cancelled = false;
+
+    async function loadStrategyConfig() {
+      try {
+        const response = await fetch(`${API_BASE}/api/strategies/active`, {
+          cache: "no-store",
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data?.detail || "Could not load shared strategy settings.");
+        }
+
+        if (cancelled) return;
+
+        const settings = data.settings ?? {};
+        setProfitTargetUsd(String(settings.profitTargetUsd ?? 5));
+        setPositionsPerSignal(String(settings.positionsPerSignal ?? 1));
+        setLotSizeMode(settings.lotSizeMode === "custom" ? "custom" : "minimum");
+        setCustomLotSize(String(settings.customLotSize ?? "0.01"));
+        setActivatedId(data.active === true ? "scalping" : null);
+        setConfigMessage("Loaded shared EMA Scalp V1 settings.");
+      } catch (error) {
+        if (!cancelled) {
+          setConfigMessage(
+            error instanceof Error ? error.message : "Could not load shared strategy settings."
+          );
+        }
       }
-      if (settings.customLotSize != null) setCustomLotSize(String(settings.customLotSize));
-    } catch {
-      setConfigMessage("Saved strategy settings could not be loaded.");
     }
+
+    void loadStrategyConfig();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  function saveEmaScalpSettings() {
+  async function saveEmaScalpSettings() {
     const target = Number(profitTargetUsd);
     const positions = Number(positionsPerSignal);
     const lot = Number(customLotSize);
@@ -104,14 +129,36 @@ export default function StrategiesPage() {
       return;
     }
 
-    localStorage.setItem("emaScalpV1Settings", JSON.stringify({
-      profitTargetUsd: target,
-      positionsPerSignal: positions,
-      lotSizeMode,
-      customLotSize: lotSizeMode === "custom" ? lot : null,
-    }));
+    setConfigBusy(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/strategies/active`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          active: activatedId === "scalping",
+          settings: {
+            profitTargetUsd: target,
+            positionsPerSignal: positions,
+            lotSizeMode,
+            customLotSize: lotSizeMode === "custom" ? lot : null,
+          },
+        }),
+      });
+      const data = await response.json();
 
-    setConfigMessage("EMA Scalp V1 settings saved in this browser.");
+      if (!response.ok) {
+        throw new Error(data?.detail || "Could not save shared strategy settings.");
+      }
+
+      setActivatedId(data.active === true ? "scalping" : null);
+      setConfigMessage("EMA Scalp V1 settings saved to the shared platform configuration.");
+    } catch (error) {
+      setConfigMessage(
+        error instanceof Error ? error.message : "Could not save shared strategy settings."
+      );
+    } finally {
+      setConfigBusy(false);
+    }
   }
 
   const selectedStrategy =
@@ -119,6 +166,45 @@ export default function StrategiesPage() {
 
   const isAvailable = selectedStrategy.status === "Available";
   const isActivated = activatedId === selectedStrategy.id;
+
+  async function toggleEmaScalpActivation() {
+    if (!isAvailable || configBusy) return;
+
+    setConfigBusy(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/strategies/active`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          active: !isActivated,
+          settings: {
+            profitTargetUsd: Number(profitTargetUsd),
+            positionsPerSignal: Number(positionsPerSignal),
+            lotSizeMode,
+            customLotSize: lotSizeMode === "custom" ? Number(customLotSize) : null,
+          },
+        }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data?.detail || "Could not update strategy activation.");
+      }
+
+      setActivatedId(data.active === true ? "scalping" : null);
+      setConfigMessage(
+        data.active
+          ? "EMA Scalp V1 is active in the shared platform configuration."
+          : "EMA Scalp V1 has been deactivated in the shared platform configuration."
+      );
+    } catch (error) {
+      setConfigMessage(
+        error instanceof Error ? error.message : "Could not update strategy activation."
+      );
+    } finally {
+      setConfigBusy(false);
+    }
+  }
 
   function saveSmcTimeframe() {
     setSavedSmcTimeframe(smcTimeframe);
@@ -571,7 +657,7 @@ export default function StrategiesPage() {
 
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <span className="text-xs text-gray-500">
-                      Settings are saved in this browser.
+                      Settings are saved to the shared platform configuration.
                     </span>
                     <button
                       type="button"
@@ -599,17 +685,15 @@ export default function StrategiesPage() {
                     </h3>
                     <p className="mt-1 text-xs leading-5 text-gray-500">
                       {isAvailable
-                        ? "Activation here is a dashboard preview only. No trading engine or backend is connected."
+                        ? "Activation is saved centrally and shared with Automated Trading. It does not start live orders."
                         : "This strategy must be implemented before it can be activated."}
                     </p>
                   </div>
 
                   <button
                     type="button"
-                    disabled={!isAvailable}
-                    onClick={() =>
-                      setActivatedId(isActivated ? null : selectedStrategy.id)
-                    }
+                    onClick={() => void toggleEmaScalpActivation()}
+                    disabled={!isAvailable || configBusy}
                     className={`rounded-xl px-5 py-3 text-sm font-semibold transition ${
                       isAvailable
                         ? isActivated
@@ -629,7 +713,7 @@ export default function StrategiesPage() {
             </div>
 
             <p className="mt-5 text-center text-xs text-gray-600">
-              Preview mode · No backend settings or trades are changed.
+              Shared configuration · Live trading remains disabled until backtesting and explicit authorization.
             </p>
           </div>
         </section>

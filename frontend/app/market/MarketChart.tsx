@@ -139,12 +139,18 @@ export default function MarketChart({
       .filter((candle): candle is NonNullable<typeof candle> => candle !== null)
       .sort((a, b) => Number(a.time) - Number(b.time));
 
-    if (chartData.length === 0) {
+    // Lightweight Charts requires strictly ascending, unique timestamps.
+    // Keep the last received candle when MT5 supplies duplicate timestamps.
+    const uniqueChartData = Array.from(
+      new Map(chartData.map((candle) => [Number(candle.time), candle])).values()
+    );
+
+    if (uniqueChartData.length === 0) {
       series.setData([]);
       return;
     }
 
-    series.setData(chartData);
+    series.setData(uniqueChartData);
     chart.timeScale().fitContent();
   }, [candles]);
 

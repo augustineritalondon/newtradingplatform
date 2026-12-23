@@ -74,11 +74,17 @@ class StrategySignal:
 
 @dataclass(frozen=True, slots=True)
 class StrategyContext:
-    """Read-only view of market data available at a candle close."""
+    """Read-only view of closed market data at a candle close."""
 
     current: Candle
     history: tuple[Candle, ...]
     index: int
+    timeframes: Mapping[str, tuple[Candle, ...]] | None = None
+
+    def candles(self, timeframe: str) -> tuple[Candle, ...]:
+        if timeframe.upper() == "PRIMARY":
+            return self.history
+        return (self.timeframes or {}).get(timeframe.upper(), ())
 
     @property
     def previous(self) -> tuple[Candle, ...]:
@@ -123,6 +129,8 @@ class ReplayEngine:
         self,
         candles: Sequence[Candle | Mapping],
         strategy: Strategy,
+        timeframes: Mapping[str, Sequence[Candle | Mapping]] | None = None,
+        timeframe_seconds: int = 900,
     ) -> ReplayResult:
         validated = tuple(
             candle if isinstance(candle, Candle) else Candle.from_mapping(candle)
@@ -145,10 +153,32 @@ class ReplayEngine:
             # Append only the candle that has now closed.
             history.append(candle)
 
+            available_timeframes = {}
+            decision_close = candle.timestamp + timeframe_seconds
+
+            for timeframe, rows in (timeframes or {}).items():
+                duration = {
+                    "M1": 60, "M5": 300, "M15": 900,
+                    "H1": 3600, "H4": 14400,
+                }.get(timeframe.upper())
+
+                if duration is None:
+                    raise ValueError(f"Unsupported timeframe: {timeframe}")
+
+                closed_rows = []
+                for row in rows:
+                    item = row if isinstance(row, Candle) else Candle.from_mapping(row)
+                    if item.timestamp + duration <= decision_close:
+                        item.validate()
+                        closed_rows.append(item)
+
+                available_timeframes[timeframe.upper()] = tuple(closed_rows)
+
             context = StrategyContext(
                 current=candle,
                 history=tuple(history),
                 index=index,
+                timeframes=available_timeframes,
             )
 
             decision = strategy.on_candle(context)

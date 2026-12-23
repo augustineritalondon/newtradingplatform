@@ -129,6 +129,18 @@ async function readJson<T>(response: Response): Promise<T> {
   return data as T;
 }
 
+type ActiveStrategyConfig = {
+  strategy_id: string;
+  name: string;
+  active: boolean;
+  settings: {
+    profitTargetUsd: number;
+    positionsPerSignal: number;
+    lotSizeMode: "minimum" | "custom";
+    customLotSize: number | null;
+  };
+};
+
 export default function TradePage() {
   const [mode, setMode] = useState<"manual" | "automated">("manual");
   const [symbol, setSymbol] = useState("Volatility 25 Index");
@@ -136,6 +148,11 @@ export default function TradePage() {
   const [stopLoss, setStopLoss] = useState("");
   const [takeProfit, setTakeProfit] = useState("");
   const [automatedPreviewRunning, setAutomatedPreviewRunning] = useState(false);
+  const [activeStrategy, setActiveStrategy] =
+    useState<ActiveStrategyConfig | null>(null);
+  const [strategyConfigLoading, setStrategyConfigLoading] = useState(true);
+  const [strategyConfigError, setStrategyConfigError] = useState("");
+
 
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [positions, setPositions] = useState<Position[]>([]);
@@ -197,6 +214,42 @@ export default function TradePage() {
     const interval = window.setInterval(() => void loadSnapshot(), 2000);
     return () => window.clearInterval(interval);
   }, [loadSnapshot]);
+
+  useEffect(() => {
+    let mounted = true;
+
+    const loadStrategyConfig = async () => {
+      try {
+        const response = await fetch(`${API_BASE}/api/strategies/active`, {
+          cache: "no-store",
+        });
+        const config = await readJson<ActiveStrategyConfig>(response);
+
+        if (mounted) {
+          setActiveStrategy(config);
+          setStrategyConfigError("");
+        }
+      } catch (error) {
+        if (mounted) {
+          setStrategyConfigError(
+            error instanceof Error
+              ? error.message
+              : "Could not load the shared strategy configuration."
+          );
+        }
+      } finally {
+        if (mounted) setStrategyConfigLoading(false);
+      }
+    };
+
+    void loadStrategyConfig();
+    const interval = window.setInterval(() => void loadStrategyConfig(), 5000);
+
+    return () => {
+      mounted = false;
+      window.clearInterval(interval);
+    };
+  }, []);
 
   const account = snapshot?.account ?? {};
   const currency = account.currency || "USD";
@@ -590,19 +643,63 @@ export default function TradePage() {
             <section className="rounded-xl border border-slate-800 bg-[#111827] p-6">
               <h2 className="text-xl font-semibold">Automated Trading</h2>
               <p className="mt-2 text-sm text-slate-400">
-                Configure and activate your trading strategy from the Strategies page.
+                Uses the strategy and settings saved on the Strategies page.
               </p>
 
               <div className="mt-5 rounded-lg border border-slate-700 bg-[#080d18] p-5">
-                <p className="text-sm text-slate-400">Strategy selection</p>
-                <p className="mt-2 font-medium">
-                  Strategy configuration is managed separately.
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-slate-400">Active strategy</p>
+                  <span className={`rounded-full px-3 py-1 text-xs ${
+                    activeStrategy?.active
+                      ? "bg-emerald-500/10 text-emerald-400"
+                      : "bg-slate-700 text-slate-300"
+                  }`}>
+                    {strategyConfigLoading
+                      ? "Loading..."
+                      : activeStrategy?.active
+                        ? "Activated"
+                        : "Not activated"}
+                  </span>
+                </div>
+
+                <p className="mt-3 text-lg font-semibold">
+                  {activeStrategy?.name || "No strategy configuration"}
                 </p>
+
+                {strategyConfigError ? (
+                  <p className="mt-3 text-sm text-red-400">
+                    Could not load strategy settings: {strategyConfigError}
+                  </p>
+                ) : activeStrategy ? (
+                  <div className="mt-4 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+                    <div>
+                      <p className="text-slate-500">Profit target per position</p>
+                      <p className="mt-1 text-white">
+                        {formatMoney(activeStrategy.settings.profitTargetUsd, currency)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Positions per entry signal</p>
+                      <p className="mt-1 text-white">
+                        {activeStrategy.settings.positionsPerSignal}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Lot size</p>
+                      <p className="mt-1 text-white">
+                        {activeStrategy.settings.lotSizeMode === "minimum"
+                          ? "Instrument minimum"
+                          : `${activeStrategy.settings.customLotSize ?? "Not set"} lots`}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
                 <Link
                   href="/strategies"
-                  className="mt-4 inline-block text-sm text-blue-400 hover:text-blue-300"
+                  className="mt-5 inline-block text-sm text-blue-400 hover:text-blue-300"
                 >
-                  Go to Strategies →
+                  Manage strategy →
                 </Link>
               </div>
 
@@ -614,14 +711,19 @@ export default function TradePage() {
                       : "Automation preview stopped"}
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
-                    This is a local interface preview, not an active trading engine.
+                    Preview only. Live automated execution is not enabled.
                   </p>
                 </div>
 
                 <button
                   type="button"
+                  disabled={
+                    strategyConfigLoading ||
+                    !activeStrategy?.active ||
+                    Boolean(strategyConfigError)
+                  }
                   onClick={() => setAutomatedPreviewRunning((current) => !current)}
-                  className={`rounded-lg px-5 py-3 text-sm font-semibold ${
+                  className={`rounded-lg px-5 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
                     automatedPreviewRunning
                       ? "bg-red-600 hover:bg-red-500"
                       : "bg-blue-600 hover:bg-blue-500"
@@ -630,6 +732,12 @@ export default function TradePage() {
                   {automatedPreviewRunning ? "Stop Trading" : "Start Trading"}
                 </button>
               </div>
+
+              <p className="mt-4 text-xs text-amber-400">
+                Starting this preview does not submit orders to MT5 or run the strategy engine.
+                Live execution will remain disabled until the strategy is backtested and
+                live trading is explicitly authorized.
+              </p>
             </section>
           )}
 

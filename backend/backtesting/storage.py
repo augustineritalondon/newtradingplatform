@@ -58,6 +58,23 @@ class HistoricalDataStore:
             """)
 
             connection.execute("""
+                CREATE TABLE IF NOT EXISTS instrument_specs (
+                    symbol TEXT PRIMARY KEY,
+                    digits INTEGER NOT NULL,
+                    point REAL NOT NULL,
+                    volume_min REAL NOT NULL,
+                    volume_max REAL NOT NULL,
+                    volume_step REAL NOT NULL,
+                    contract_size REAL NOT NULL,
+                    tick_size REAL NOT NULL,
+                    tick_value REAL NOT NULL,
+                    tick_value_profit REAL NOT NULL,
+                    tick_value_loss REAL NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+
+            connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_candles_range
                 ON candles(symbol, timeframe, timestamp)
             """)
@@ -117,6 +134,72 @@ class HistoricalDataStore:
                     connection.execute(
                         f"ALTER TABLE data_downloads ADD COLUMN {column} {definition}"
                     )
+
+    def save_instrument_specs(self, specifications: Iterable[dict[str, Any]]) -> int:
+        from datetime import datetime, timezone
+
+        rows = []
+        for item in specifications:
+            if not isinstance(item, dict):
+                continue
+            symbol = str(item.get("symbol", "")).strip()
+            if not symbol:
+                continue
+
+            required = (
+                "digits", "point", "volume_min", "volume_max",
+                "volume_step", "contract_size", "tick_size",
+                "tick_value", "tick_value_profit", "tick_value_loss",
+            )
+            try:
+                values = [float(item[key]) for key in required]
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+
+            if not all(math.isfinite(value) for value in values):
+                continue
+            if any(value <= 0 for value in values):
+                continue
+
+            rows.append((
+                symbol, int(values[0]), *values[1:],
+                datetime.now(timezone.utc).isoformat(),
+            ))
+
+        if not rows:
+            return 0
+
+        with self.connect() as connection:
+            connection.executemany("""
+                INSERT INTO instrument_specs (
+                    symbol, digits, point, volume_min, volume_max,
+                    volume_step, contract_size, tick_size, tick_value,
+                    tick_value_profit, tick_value_loss, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol) DO UPDATE SET
+                    digits=excluded.digits,
+                    point=excluded.point,
+                    volume_min=excluded.volume_min,
+                    volume_max=excluded.volume_max,
+                    volume_step=excluded.volume_step,
+                    contract_size=excluded.contract_size,
+                    tick_size=excluded.tick_size,
+                    tick_value=excluded.tick_value,
+                    tick_value_profit=excluded.tick_value_profit,
+                    tick_value_loss=excluded.tick_value_loss,
+                    updated_at=excluded.updated_at
+            """, rows)
+
+        return len(rows)
+
+    def get_instrument_specs(self, symbol: str) -> dict[str, Any] | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM instrument_specs WHERE symbol = ?",
+                (str(symbol).strip(),),
+            ).fetchone()
+        return dict(row) if row else None
 
     def save_download(self, download: dict[str, Any]) -> None:
         with self.connect() as connection:

@@ -11,8 +11,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 try:
     from .backtesting.api import router as backtesting_router
+    from .backtesting.api import store as backtesting_store
+    from .strategy_config import router as strategy_config_router
 except ImportError:
     from backtesting.api import router as backtesting_router
+    from backtesting.api import store as backtesting_store
+    from strategy_config import router as strategy_config_router
 
 
 app = FastAPI(
@@ -28,11 +32,12 @@ app.add_middleware(
         "http://127.0.0.1:3000",
     ],
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT"],
     allow_headers=["*"],
 )
 
 app.include_router(backtesting_router)
+app.include_router(strategy_config_router)
 
 latest_snapshot: dict[str, Any] | None = None
 last_received_at: str | None = None
@@ -81,6 +86,14 @@ async def receive_mt5_snapshot(request: Request):
         )
 
     latest_snapshot = payload
+
+    specifications = payload.get("instrument_specs", [])
+    if isinstance(specifications, list):
+        try:
+            backtesting_store.save_instrument_specs(specifications)
+        except Exception as exc:
+            print(f"Could not persist MT5 instrument specifications: {exc}")
+
     last_received_at = datetime.now(timezone.utc).isoformat()
     return {
         "status": "received",

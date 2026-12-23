@@ -27,6 +27,10 @@ class ExecutionConfig:
     daily_loss_limit_percent: float = 3.0
     stop_loss_distance: float | None = None
     take_profit_distance: float | None = None
+    tick_size: float | None = None
+    tick_value_profit: float | None = None
+    tick_value_loss: float | None = None
+    profit_target_money: float | None = None
 
     def validate(self) -> None:
         positive = {
@@ -53,7 +57,11 @@ class ExecutionConfig:
             if not math.isfinite(float(value)) or value < 0:
                 raise ValueError(f"{name} cannot be negative or non-finite.")
 
-        for name in ("stop_loss_distance", "take_profit_distance"):
+        for name in (
+            "stop_loss_distance", "take_profit_distance",
+            "tick_size", "tick_value_profit", "tick_value_loss",
+            "profit_target_money",
+        ):
             value = getattr(self, name)
             if value is not None:
                 if not math.isfinite(value) or value <= 0:
@@ -385,8 +393,15 @@ class ExecutionSimulator:
                 and executable_high >= position.take_profit
             )
 
+            money_target_price = None
+            if self.config.profit_target_money is not None:
+                money_target_price = self._money_target_price(position)
+                target_hit = target_hit or executable_high >= money_target_price
+
             if stop_hit:
                 return position.stop_loss - slippage, "stop_loss"
+            if money_target_price is not None and executable_high >= money_target_price:
+                return money_target_price - slippage, "profit_target_money"
             if target_hit:
                 return position.take_profit - slippage, "take_profit"
 
@@ -403,12 +418,58 @@ class ExecutionSimulator:
                 and executable_low <= position.take_profit
             )
 
+            money_target_price = None
+            if self.config.profit_target_money is not None:
+                money_target_price = self._money_target_price(position)
+                target_hit = target_hit or executable_low <= money_target_price
+
             if stop_hit:
                 return position.stop_loss + slippage, "stop_loss"
+            if money_target_price is not None and executable_low <= money_target_price:
+                return money_target_price + slippage, "profit_target_money"
             if target_hit:
                 return position.take_profit + slippage, "take_profit"
 
         return None
+
+    def _money_target_price(self, position: SimulatedPosition) -> float:
+        if (
+            self.config.tick_size is None
+            or self.config.tick_value_profit is None
+            or self.config.tick_size <= 0
+            or self.config.tick_value_profit <= 0
+        ):
+            raise ValueError(
+                "A money-based target requires valid MT5 tick_size and tick_value_profit."
+            )
+
+        price_distance = (
+            self.config.profit_target_money
+            / (self.config.tick_value_profit * position.volume)
+            * self.config.tick_size
+        )
+
+        return (
+            position.entry_price + price_distance
+            if position.side == "BUY"
+            else position.entry_price - price_distance
+        )
+
+    def _calculate_profit(self, signed_price_move: float, volume: float) -> float:
+        if self.config.tick_size is not None and self.config.tick_value_profit is not None:
+            tick_value = (
+                self.config.tick_value_profit
+                if signed_price_move >= 0
+                else (self.config.tick_value_loss or self.config.tick_value_profit)
+            )
+            return (
+                signed_price_move
+                / self.config.tick_size
+                * tick_value
+                * volume
+            )
+
+        return signed_price_move * volume * self.config.contract_size
 
     def _close_position(
         self,
@@ -420,11 +481,9 @@ class ExecutionSimulator:
     ) -> tuple[float, ClosedTrade, float]:
         direction = 1.0 if position.side == "BUY" else -1.0
 
-        gross = (
-            (exit_price - position.entry_price)
-            * direction
-            * position.volume
-            * self.config.contract_size
+        gross = self._calculate_profit(
+            (exit_price - position.entry_price) * direction,
+            position.volume,
         )
 
         exit_commission = (
@@ -468,11 +527,9 @@ class ExecutionSimulator:
                 else mark_price + half_spread
             )
             direction = 1.0 if position.side == "BUY" else -1.0
-            floating = (
-                (mark - position.entry_price)
-                * direction
-                * position.volume
-                * self.config.contract_size
+            floating = self._calculate_profit(
+                (mark - position.entry_price) * direction,
+                position.volume,
             )
             equity += floating
 

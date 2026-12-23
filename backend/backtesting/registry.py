@@ -26,3 +26,10 @@ def get_strategy_factory(strategy_id):
 
 def registered_strategy_ids():
     return tuple(sorted(_STRATEGIES))
+
+
+# Built-in strategy registrations.
+from .ema_scalp import EmaScalpV1Strategy
+
+if get_strategy_factory("scalping") is None:
+    register_strategy("scalping", EmaScalpV1Strategy)

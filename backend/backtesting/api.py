@@ -688,7 +688,33 @@ async def create_backtest_run(request: Request):
             for item in stored_candles
         )
 
-        strategy = strategy_factory()
+        if strategy_id == "scalping":
+            from backend.strategy_config import read_config
+
+            shared_config = read_config()
+            settings = shared_config.get("settings", {})
+            strategy = strategy_factory(
+                profit_target=float(settings.get("profitTargetUsd", 5.0)),
+                positions_per_signal=int(settings.get("positionsPerSignal", 1)),
+            )
+
+            if timeframe != "M15":
+                raise ValueError("EMA Scalp V1 requires M15 as its entry timeframe.")
+
+            higher_rows = store.get_candles(
+                symbol,
+                "H4",
+                max(1, start_timestamp - (21 * 14400)),
+                end_timestamp,
+            )
+            if not higher_rows:
+                raise ValueError("EMA Scalp V1 requires stored H4 historical candles.")
+
+            h4_candles = tuple(Candle.from_mapping(item) for item in higher_rows)
+        else:
+            strategy = strategy_factory()
+            h4_candles = ()
+
         if strategy is None or not callable(
             getattr(strategy, "on_candle", None)
         ):
@@ -697,7 +723,12 @@ async def create_backtest_run(request: Request):
                 "implementing on_candle(context)."
             )
 
-        replay_result = ReplayEngine().run(candles, strategy)
+        replay_result = ReplayEngine().run(
+            candles,
+            strategy,
+            timeframes={"H4": h4_candles},
+            timeframe_seconds=TIMEFRAME_SECONDS[timeframe],
+        )
 
         execution_result = ExecutionSimulator(
             execution_config
