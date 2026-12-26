@@ -1,6 +1,7 @@
 """Durable historical-data download API for backtesting."""
 
 from collections import deque
+import math
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -707,13 +708,14 @@ async def create_backtest_run(request: Request):
             settings = shared_config.get("settings", {})
             target = float(settings.get("profitTargetUsd", 5.0))
             positions_per_signal = int(settings.get("positionsPerSignal", 1))
-            lot_mode = settings.get("lotSizeMode", "minimum")
-            custom_lot = settings.get("customLotSize")
+            # Backtesting volume comes from the Backtesting page configuration.
+            # Strategy-page lot sizing must not silently replace the user's input.
+            strategy_volume = float(execution_config.volume)
 
             strategy_settings = {
                 "profit_target_account_currency": target,
                 "positions_per_signal": positions_per_signal,
-                "lot_size_mode": lot_mode,
+                "lot_size_mode": "backtest_volume",
             }
 
             strategy = strategy_factory(
@@ -728,30 +730,46 @@ async def create_backtest_run(request: Request):
                     "Wait for an MT5 snapshot and try again."
                 )
 
-            volume_min = float(specs["volume_min"])
-            volume_max = float(specs["volume_max"])
-            volume_step = float(specs["volume_step"])
+            try:
+                volume_min = float(specs["volume_min"])
+                volume_max = float(specs["volume_max"])
+                volume_step = float(specs["volume_step"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    "MT5 instrument volume specifications are missing or invalid."
+                ) from exc
 
-            if lot_mode == "minimum":
-                strategy_volume = volume_min
-            elif lot_mode == "custom":
-                if custom_lot in (None, ""):
-                    raise ValueError("A custom lot size is required by the strategy settings.")
-                strategy_volume = float(custom_lot)
-            else:
-                raise ValueError("The saved strategy lot-size mode is invalid.")
+            volume_specs = {
+                "minimum volume": volume_min,
+                "maximum volume": volume_max,
+                "volume step": volume_step,
+            }
+            invalid_volume_specs = [
+                name for name, value in volume_specs.items()
+                if not math.isfinite(value) or value <= 0
+            ]
+            if invalid_volume_specs or volume_min > volume_max:
+                raise ValueError(
+                    "MT5 instrument volume specifications are invalid: "
+                    + ", ".join(invalid_volume_specs or ["minimum/maximum range"])
+                )
+
+            if not math.isfinite(strategy_volume) or strategy_volume <= 0:
+                raise ValueError(
+                    "Backtesting volume must be a positive finite number."
+                )
 
             if not volume_min <= strategy_volume <= volume_max:
                 raise ValueError(
-                    f"Lot size {strategy_volume:g} is outside this instrument's "
-                    f"MT5 range ({volume_min:g} to {volume_max:g})."
+                    f"Backtesting volume {strategy_volume:g} is outside this "
+                    f"instrument's MT5 range ({volume_min:g} to {volume_max:g})."
                 )
 
             step_count = (strategy_volume - volume_min) / volume_step
             if abs(step_count - round(step_count)) > 1e-7:
                 raise ValueError(
-                    f"Lot size {strategy_volume:g} does not match this instrument's "
-                    f"MT5 volume step of {volume_step:g}."
+                    f"Backtesting volume {strategy_volume:g} does not match this "
+                    f"instrument's MT5 volume step of {volume_step:g}."
                 )
 
             required_specs = (
@@ -760,15 +778,16 @@ async def create_backtest_run(request: Request):
             )
             missing_specs = [
                 key for key in required_specs
-                if float(specs.get(key) or 0) <= 0
+                if not math.isfinite(float(specs.get(key) or 0))
+                or float(specs.get(key) or 0) <= 0
             ]
             if missing_specs:
                 raise ValueError(
-                    "MT5 instrument specifications are incomplete: "
+                    "MT5 instrument specifications are incomplete or invalid: "
                     + ", ".join(missing_specs)
                 )
 
-            # Use the selected instrument's real MT5 contract and tick metadata.
+            # Keep the user's selected volume and use MT5 contract/tick metadata.
             # EMA Scalp has no fixed stop loss or price-distance take profit.
             execution_values = asdict(execution_config)
             execution_values.update({
