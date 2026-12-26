@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CandlestickSeries, ColorType, createChart, createSeriesMarkers } from "lightweight-charts";
+import { CandlestickSeries, LineSeries, ColorType, createChart, createSeriesMarkers } from "lightweight-charts";
 import Sidebar from "../components/Sidebar";
 
 const API = "http://127.0.0.1:8000";
@@ -94,13 +94,33 @@ function errorMessage(data: any, fallback: string) {
   return data?.detail || data?.error || fallback;
 }
 
+function calculateEma(values: number[], period: number): (number | null)[] {
+  const output: (number | null)[] = values.map(() => null);
+  if (values.length < period) return output;
+
+  let current = values.slice(0, period).reduce((sum, value) => sum + value, 0) / period;
+  output[period - 1] = current;
+
+  const alpha = 2 / (period + 1);
+  for (let i = period; i < values.length; i++) {
+    current = alpha * values[i] + (1 - alpha) * current;
+    output[i] = current;
+  }
+
+  return output;
+}
+
 function ReplayChart({
   candles,
+  warmupCandles,
+  h4Candles,
   trades,
   openPositions,
   loading,
 }: {
   candles: Candle[];
+  warmupCandles: Candle[];
+  h4Candles: Candle[];
   trades: any[];
   openPositions: any[];
   loading: boolean;
@@ -108,13 +128,48 @@ function ReplayChart({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<any>(null);
   const seriesRef = useRef<any>(null);
+  const ema9SeriesRef = useRef<any>(null);
+  const ema21SeriesRef = useRef<any>(null);
   const markersRef = useRef<any>(null);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
 
-  // Keep the chart container mounted even while candles are loading.
+  const safeIndex = Math.min(currentIndex, Math.max(0, candles.length - 1));
+  const visibleCandles = candles.slice(0, safeIndex + 1);
+  const currentCandle = visibleCandles[visibleCandles.length - 1];
+
+  const h4Trend = useMemo(() => {
+    if (!currentCandle || !h4Candles.length) {
+      return { direction: "WAITING", fast: null as number | null, slow: null as number | null };
+    }
+
+    // Match the backend replay rule: only use H4 candles fully closed
+    // by the close of the current M15 replay candle.
+    const decisionClose = currentCandle.timestamp + 900;
+    const closedH4 = h4Candles
+      .filter((candle) => candle.timestamp + 14400 <= decisionClose)
+      .sort((a, b) => a.timestamp - b.timestamp);
+
+    const closes = closedH4.map((candle) => candle.close);
+    const fastValues = calculateEma(closes, 9);
+    const slowValues = calculateEma(closes, 21);
+    const fast = fastValues[fastValues.length - 1];
+    const slow = slowValues[slowValues.length - 1];
+
+    if (fast === null || slow === null || fast === undefined || slow === undefined) {
+      return { direction: "INSUFFICIENT DATA", fast: null, slow: null };
+    }
+
+    return {
+      direction: fast > slow ? "BULLISH" : fast < slow ? "BEARISH" : "NEUTRAL",
+      fast,
+      slow,
+    };
+  }, [currentCandle, h4Candles]);
+
+  // Keep the chart mounted while replay data is loading.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -152,14 +207,34 @@ function ReplayChart({
       wickDownColor: "#f87171",
     });
 
+    const ema9 = chart.addSeries(LineSeries, {
+      color: "#38bdf8",
+      lineWidth: 2,
+      title: "EMA 9",
+      priceLineVisible: false,
+      lastValueVisible: true,
+    });
+
+    const ema21 = chart.addSeries(LineSeries, {
+      color: "#f59e0b",
+      lineWidth: 2,
+      title: "EMA 21",
+      priceLineVisible: false,
+      lastValueVisible: true,
+    });
+
     chartRef.current = chart;
     seriesRef.current = series;
+    ema9SeriesRef.current = ema9;
+    ema21SeriesRef.current = ema21;
     markersRef.current = createSeriesMarkers(series, []);
 
     return () => {
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
+      ema9SeriesRef.current = null;
+      ema21SeriesRef.current = null;
       markersRef.current = null;
     };
   }, []);
@@ -170,18 +245,20 @@ function ReplayChart({
   }, [candles]);
 
   useEffect(() => {
-    if (!seriesRef.current || !markersRef.current) return;
+    if (!seriesRef.current || !ema9SeriesRef.current || !ema21SeriesRef.current || !markersRef.current) return;
 
     if (!candles.length) {
       seriesRef.current.setData([]);
+      ema9SeriesRef.current.setData([]);
+      ema21SeriesRef.current.setData([]);
       markersRef.current.setMarkers([]);
       return;
     }
 
-    const safeIndex = Math.min(currentIndex, candles.length - 1);
-    const visibleCandles = candles.slice(0, safeIndex + 1);
+    const safeVisibleIndex = Math.min(currentIndex, candles.length - 1);
+    const visible = candles.slice(0, safeVisibleIndex + 1);
 
-    const chartData = visibleCandles.map((candle) => ({
+    const chartData = visible.map((candle) => ({
       time: candle.timestamp as any,
       open: candle.open,
       high: candle.high,
@@ -191,11 +268,32 @@ function ReplayChart({
 
     seriesRef.current.setData(chartData);
 
-    // Lightweight Charts requires marker times to match existing candle times.
-    const visibleTimes = new Set(
-      visibleCandles.map((candle) => candle.timestamp)
+    // Calculate indicators over warm-up plus replay candles, but only
+    // display points belonging to the visible replay candles.
+    const combined = [...warmupCandles, ...visible].sort(
+      (a, b) => a.timestamp - b.timestamp
+    );
+    const closes = combined.map((candle) => candle.close);
+    const ema9 = calculateEma(closes, 9);
+    const ema21 = calculateEma(closes, 21);
+    const replayTimes = new Set(visible.map((candle) => candle.timestamp));
+
+    const ema9Data = combined.flatMap((candle, index) =>
+      replayTimes.has(candle.timestamp) && ema9[index] !== null
+        ? [{ time: candle.timestamp as any, value: ema9[index] as number }]
+        : []
     );
 
+    const ema21Data = combined.flatMap((candle, index) =>
+      replayTimes.has(candle.timestamp) && ema21[index] !== null
+        ? [{ time: candle.timestamp as any, value: ema21[index] as number }]
+        : []
+    );
+
+    ema9SeriesRef.current.setData(ema9Data);
+    ema21SeriesRef.current.setData(ema21Data);
+
+    const visibleTimes = new Set(visible.map((candle) => candle.timestamp));
     const markers: any[] = [];
 
     for (const trade of trades || []) {
@@ -207,10 +305,7 @@ function ReplayChart({
       const exitPrice = Number(trade.exit_price);
       const positionId = trade.position_id ?? "";
 
-      if (
-        visibleTimes.has(entryTime) &&
-        Number.isFinite(entryPrice)
-      ) {
+      if (visibleTimes.has(entryTime) && Number.isFinite(entryPrice)) {
         markers.push({
           time: entryTime as any,
           position: buy ? "belowBar" : "aboveBar",
@@ -220,12 +315,8 @@ function ReplayChart({
         });
       }
 
-      if (
-        visibleTimes.has(exitTime) &&
-        Number.isFinite(exitPrice)
-      ) {
+      if (visibleTimes.has(exitTime) && Number.isFinite(exitPrice)) {
         const profit = Number(trade.net_profit || 0);
-
         markers.push({
           time: exitTime as any,
           position: buy ? "aboveBar" : "belowBar",
@@ -241,10 +332,7 @@ function ReplayChart({
       const entryTime = Number(position.entry_timestamp);
       const entryPrice = Number(position.entry_price);
 
-      if (
-        visibleTimes.has(entryTime) &&
-        Number.isFinite(entryPrice)
-      ) {
+      if (visibleTimes.has(entryTime) && Number.isFinite(entryPrice)) {
         markers.push({
           time: entryTime as any,
           position: side === "BUY" ? "belowBar" : "aboveBar",
@@ -258,14 +346,12 @@ function ReplayChart({
     markers.sort((a, b) => Number(a.time) - Number(b.time));
     markersRef.current.setMarkers(markers);
 
-    // Keep a moving window similar to a trading terminal instead of
-    // repeatedly fitting the entire history on every candle.
-    const last = visibleCandles.length;
+    const last = visible.length;
     chartRef.current?.timeScale().setVisibleLogicalRange({
       from: Math.max(0, last - 100),
       to: Math.max(100, last + 8),
     });
-  }, [candles, currentIndex, trades, openPositions]);
+  }, [candles, warmupCandles, currentIndex, trades, openPositions]);
 
   useEffect(() => {
     if (!isPlaying || candles.length < 2) return;
@@ -284,13 +370,46 @@ function ReplayChart({
   }, [isPlaying, speed, candles.length]);
 
   const lastIndex = Math.max(0, candles.length - 1);
-  const safeIndex = Math.min(currentIndex, lastIndex);
-  const progress = candles.length
-    ? ((safeIndex + 1) / candles.length) * 100
-    : 0;
+  const progress = candles.length ? ((safeIndex + 1) / candles.length) * 100 : 0;
+  const trendColor =
+    h4Trend.direction === "BULLISH"
+      ? "text-emerald-300 border-emerald-500/30 bg-emerald-500/[0.08]"
+      : h4Trend.direction === "BEARISH"
+      ? "text-red-300 border-red-500/30 bg-red-500/[0.08]"
+      : "text-amber-200 border-amber-500/30 bg-amber-500/[0.08]";
 
   return (
     <div className="min-w-0 space-y-3">
+      {h4Candles.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-[1.2fr_1fr_1fr]">
+          <div className="rounded-lg border border-white/[0.08] bg-[#101827] p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-gray-500">H4 trend direction</p>
+            <div className={`mt-2 inline-flex rounded-md border px-3 py-1.5 text-sm font-bold tracking-wide ${trendColor}`}>
+              {h4Trend.direction}
+            </div>
+            <p className="mt-2 text-[10px] text-gray-500">Based on closed H4 candles only</p>
+          </div>
+          <div className="rounded-lg border border-white/[0.08] bg-[#101827] p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-gray-500">H4 EMA 9</p>
+            <p className="mt-2 text-lg font-semibold text-sky-300">
+              {h4Trend.fast === null ? "—" : h4Trend.fast.toFixed(3)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/[0.08] bg-[#101827] p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-gray-500">H4 EMA 21</p>
+            <p className="mt-2 text-lg font-semibold text-amber-300">
+              {h4Trend.slow === null ? "—" : h4Trend.slow.toFixed(3)}
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-4 text-xs">
+        <span className="font-semibold text-sky-300">━ EMA 9</span>
+        <span className="font-semibold text-amber-300">━ EMA 21</span>
+        <span className="text-gray-500">M15 chart indicators</span>
+      </div>
+
       <div className="relative h-[420px] w-full overflow-hidden rounded-lg">
         <div ref={containerRef} className="h-full w-full" />
 
@@ -384,10 +503,7 @@ function ReplayChart({
       </div>
 
       <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
-        <div
-          className="h-full rounded-full bg-blue-500"
-          style={{ width: `${progress}%` }}
-        />
+        <div className="h-full rounded-full bg-blue-500" style={{ width: `${progress}%` }} />
       </div>
     </div>
   );
@@ -414,6 +530,8 @@ export default function BacktestingPage() {
 
   const [candles, setCandles] = useState<Candle[]>([]);
   const [replayCandles, setReplayCandles] = useState<Candle[]>([]);
+  const [replayWarmupCandles, setReplayWarmupCandles] = useState<Candle[]>([]);
+  const [replayH4Candles, setReplayH4Candles] = useState<Candle[]>([]);
   const [replayLoading, setReplayLoading] = useState(false);
   const [coverage, setCoverage] = useState<any>(null);
   const [downloadId, setDownloadId] = useState("");
@@ -465,39 +583,75 @@ export default function BacktestingPage() {
   useEffect(() => {
     if (!selectedRun) {
       setReplayCandles([]);
+      setReplayWarmupCandles([]);
+      setReplayH4Candles([]);
       return;
     }
 
     const run = selectedRun;
     let cancelled = false;
 
+    async function fetchCandleSet(
+      entryTimeframe: string,
+      start: number,
+      end: number
+    ): Promise<Candle[]> {
+      const query = new URLSearchParams({
+        symbol: run.symbol,
+        timeframe: entryTimeframe,
+        start_timestamp: String(start),
+        end_timestamp: String(end),
+      });
+
+      const response = await fetch(`${API}/api/backtesting/data/candles?${query}`);
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(errorMessage(data, `Unable to load ${entryTimeframe} replay history.`));
+      }
+
+      return data.candles || [];
+    }
+
     async function loadRunCandles() {
       setReplayLoading(true);
       setReplayCandles([]);
+      setReplayWarmupCandles([]);
+      setReplayH4Candles([]);
 
       try {
-        const query = new URLSearchParams({
-          symbol: run.symbol,
-          timeframe: run.timeframe,
-          start_timestamp: String(run.start_timestamp),
-          end_timestamp: String(run.end_timestamp),
-        });
-
-        const response = await fetch(
-          `${API}/api/backtesting/data/candles?${query}`
+        const isEmaScalp = run.strategy_id === "scalping";
+        const mainPromise = fetchCandleSet(
+          run.timeframe,
+          run.start_timestamp,
+          run.end_timestamp
         );
-        const data = await response.json();
 
-        if (!response.ok) {
-          throw new Error(errorMessage(data, "Unable to load candles for this backtest."));
+        if (!isEmaScalp) {
+          const mainCandles = await mainPromise;
+          if (!cancelled) setReplayCandles(mainCandles);
+          return;
         }
 
+        const warmupStart = Math.max(0, run.start_timestamp - 22 * 900);
+        const h4WarmupStart = Math.max(0, run.start_timestamp - 22 * 14400);
+
+        const [mainCandles, warmupCandles, h4Candles] = await Promise.all([
+          mainPromise,
+          fetchCandleSet("M15", warmupStart, run.start_timestamp - 1),
+          fetchCandleSet("H4", h4WarmupStart, run.end_timestamp),
+        ]);
+
         if (!cancelled) {
-          setReplayCandles(data.candles || []);
+          setReplayCandles(mainCandles);
+          setReplayWarmupCandles(warmupCandles);
+          setReplayH4Candles(h4Candles);
         }
       } catch (err) {
         if (!cancelled) {
           setReplayCandles([]);
+          setReplayWarmupCandles([]);
+          setReplayH4Candles([]);
           setError(err instanceof Error ? err.message : "Unable to load replay candles.");
         }
       } finally {
@@ -512,6 +666,7 @@ export default function BacktestingPage() {
     };
   }, [
     selectedRun?.run_id,
+    selectedRun?.strategy_id,
     selectedRun?.symbol,
     selectedRun?.timeframe,
     selectedRun?.start_timestamp,
@@ -988,7 +1143,7 @@ export default function BacktestingPage() {
                 <span className="font-semibold text-white">{selectedRun ? `${selectedRun.symbol} · ${selectedRun.timeframe}` : "Select a completed backtest"}</span>
                 <span className="text-gray-400">{replayCandles.length.toLocaleString()} candles loaded</span>
               </div>
-              <ReplayChart candles={replayCandles} trades={trades} openPositions={openPositions} loading={replayLoading} />
+              <ReplayChart candles={replayCandles} warmupCandles={replayWarmupCandles} h4Candles={replayH4Candles} trades={trades} openPositions={openPositions} loading={replayLoading} />
               <div className="mt-2 flex gap-4 text-xs text-gray-400">
                 <span><span className="text-emerald-400">■</span> Bullish candle</span>
                 <span><span className="text-red-400">■</span> Bearish candle</span>
