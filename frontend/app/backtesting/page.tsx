@@ -109,16 +109,19 @@ function ReplayChart({
   const chartRef = useRef<any>(null);
   const seriesRef = useRef<any>(null);
   const markersRef = useRef<any>(null);
+
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
 
+  // Keep the chart container mounted even while candles are loading.
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
 
-    const chart = createChart(containerRef.current, {
+    const chart = createChart(container, {
       autoSize: true,
-      height: 350,
+      height: 420,
       layout: {
         background: { type: ColorType.Solid, color: "#080d18" },
         textColor: "#94a3b8",
@@ -127,11 +130,15 @@ function ReplayChart({
         vertLines: { color: "#1e293b" },
         horzLines: { color: "#1e293b" },
       },
-      rightPriceScale: { borderColor: "#334155" },
+      rightPriceScale: {
+        borderColor: "#334155",
+        visible: true,
+      },
       timeScale: {
         borderColor: "#334155",
         timeVisible: true,
         secondsVisible: false,
+        rightOffset: 8,
       },
       crosshair: { mode: 1 },
     });
@@ -163,18 +170,32 @@ function ReplayChart({
   }, [candles]);
 
   useEffect(() => {
-    if (!candles.length || !seriesRef.current || !markersRef.current) return;
+    if (!seriesRef.current || !markersRef.current) return;
 
-    const visibleCandles = candles.slice(0, currentIndex + 1);
-    seriesRef.current.setData(visibleCandles.map((candle) => ({
+    if (!candles.length) {
+      seriesRef.current.setData([]);
+      markersRef.current.setMarkers([]);
+      return;
+    }
+
+    const safeIndex = Math.min(currentIndex, candles.length - 1);
+    const visibleCandles = candles.slice(0, safeIndex + 1);
+
+    const chartData = visibleCandles.map((candle) => ({
       time: candle.timestamp as any,
       open: candle.open,
       high: candle.high,
       low: candle.low,
       close: candle.close,
-    })));
+    }));
 
-    const lastTimestamp = visibleCandles[visibleCandles.length - 1].timestamp;
+    seriesRef.current.setData(chartData);
+
+    // Lightweight Charts requires marker times to match existing candle times.
+    const visibleTimes = new Set(
+      visibleCandles.map((candle) => candle.timestamp)
+    );
+
     const markers: any[] = [];
 
     for (const trade of trades || []) {
@@ -186,7 +207,10 @@ function ReplayChart({
       const exitPrice = Number(trade.exit_price);
       const positionId = trade.position_id ?? "";
 
-      if (Number.isFinite(entryTime) && entryTime <= lastTimestamp) {
+      if (
+        visibleTimes.has(entryTime) &&
+        Number.isFinite(entryPrice)
+      ) {
         markers.push({
           time: entryTime as any,
           position: buy ? "belowBar" : "aboveBar",
@@ -196,8 +220,12 @@ function ReplayChart({
         });
       }
 
-      if (Number.isFinite(exitTime) && exitTime <= lastTimestamp) {
+      if (
+        visibleTimes.has(exitTime) &&
+        Number.isFinite(exitPrice)
+      ) {
         const profit = Number(trade.net_profit || 0);
+
         markers.push({
           time: exitTime as any,
           position: buy ? "aboveBar" : "belowBar",
@@ -211,20 +239,32 @@ function ReplayChart({
     for (const position of openPositions || []) {
       const side = String(position.side || "").toUpperCase();
       const entryTime = Number(position.entry_timestamp);
-      if (Number.isFinite(entryTime) && entryTime <= lastTimestamp) {
+      const entryPrice = Number(position.entry_price);
+
+      if (
+        visibleTimes.has(entryTime) &&
+        Number.isFinite(entryPrice)
+      ) {
         markers.push({
           time: entryTime as any,
           position: side === "BUY" ? "belowBar" : "aboveBar",
           color: "#60a5fa",
           shape: side === "BUY" ? "arrowUp" : "arrowDown",
-          text: `${side} OPEN #${position.position_id ?? ""} @ ${Number(position.entry_price).toFixed(3)}`,
+          text: `${side} OPEN #${position.position_id ?? ""} @ ${entryPrice.toFixed(3)}`,
         });
       }
     }
 
     markers.sort((a, b) => Number(a.time) - Number(b.time));
     markersRef.current.setMarkers(markers);
-    chartRef.current?.timeScale().fitContent();
+
+    // Keep a moving window similar to a trading terminal instead of
+    // repeatedly fitting the entire history on every candle.
+    const last = visibleCandles.length;
+    chartRef.current?.timeScale().setVisibleLogicalRange({
+      from: Math.max(0, last - 100),
+      to: Math.max(100, last + 8),
+    });
   }, [candles, currentIndex, trades, openPositions]);
 
   useEffect(() => {
@@ -244,62 +284,110 @@ function ReplayChart({
   }, [isPlaying, speed, candles.length]);
 
   const lastIndex = Math.max(0, candles.length - 1);
-  const progress = candles.length ? ((currentIndex + 1) / candles.length) * 100 : 0;
-
-  if (loading) {
-    return <div className="flex h-80 items-center justify-center text-sm text-gray-400">Loading candles for this backtest…</div>;
-  }
-
-  if (!candles.length) {
-    return <div className="flex h-80 items-center justify-center text-sm text-gray-500">No stored candles are available for this saved run.</div>;
-  }
+  const safeIndex = Math.min(currentIndex, lastIndex);
+  const progress = candles.length
+    ? ((safeIndex + 1) / candles.length) * 100
+    : 0;
 
   return (
-    <div className="space-y-3">
-      <div ref={containerRef} className="w-full" />
+    <div className="min-w-0 space-y-3">
+      <div className="relative h-[420px] w-full overflow-hidden rounded-lg">
+        <div ref={containerRef} className="h-full w-full" />
+
+        {loading && (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#080d18]/90 text-sm text-gray-400">
+            Loading candles for this backtest…
+          </div>
+        )}
+
+        {!loading && !candles.length && (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#080d18] text-sm text-gray-500">
+            No stored candles are available for this saved run.
+          </div>
+        )}
+      </div>
+
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => {
-          if (currentIndex >= lastIndex) setCurrentIndex(0);
-          setIsPlaying(true);
-        }} disabled={isPlaying}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40">
+        <button
+          type="button"
+          onClick={() => {
+            if (safeIndex >= lastIndex) setCurrentIndex(0);
+            setIsPlaying(true);
+          }}
+          disabled={loading || candles.length < 2 || isPlaying}
+          className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40"
+        >
           Play
         </button>
-        <button type="button" onClick={() => setIsPlaying(false)} disabled={!isPlaying}
-          className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06] disabled:opacity-40">
+
+        <button
+          type="button"
+          onClick={() => setIsPlaying(false)}
+          disabled={!isPlaying}
+          className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06] disabled:opacity-40"
+        >
           Pause
         </button>
-        <button type="button" onClick={() => {
-          setIsPlaying(false);
-          setCurrentIndex(0);
-        }} className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06]">
+
+        <button
+          type="button"
+          onClick={() => {
+            setIsPlaying(false);
+            setCurrentIndex(0);
+          }}
+          disabled={loading || !candles.length}
+          className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06] disabled:opacity-40"
+        >
           Reset
         </button>
-        <button type="button" onClick={() => setCurrentIndex((value) => Math.min(lastIndex, value + 1))}
-          disabled={isPlaying || currentIndex >= lastIndex}
-          className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06] disabled:opacity-40">
+
+        <button
+          type="button"
+          onClick={() => setCurrentIndex((value) => Math.min(lastIndex, value + 1))}
+          disabled={loading || isPlaying || safeIndex >= lastIndex}
+          className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06] disabled:opacity-40"
+        >
           Next candle
         </button>
+
         <label className="ml-auto flex items-center gap-2 text-xs text-gray-400">
           Speed
-          <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}
-            className="rounded-md border border-white/10 bg-[#101827] px-2 py-2 text-gray-200">
-            {[1, 2, 5, 10].map((value) => <option key={value} value={value}>{value}x</option>)}
+          <select
+            value={speed}
+            onChange={(event) => setSpeed(Number(event.target.value))}
+            className="rounded-md border border-white/10 bg-[#101827] px-2 py-2 text-gray-200"
+          >
+            {[1, 2, 5, 10].map((value) => (
+              <option key={value} value={value}>{value}x</option>
+            ))}
           </select>
         </label>
       </div>
-      <input type="range" min={0} max={lastIndex} value={Math.min(currentIndex, lastIndex)}
+
+      <input
+        type="range"
+        min={0}
+        max={lastIndex}
+        value={safeIndex}
+        disabled={loading || !candles.length}
         onChange={(event) => {
           setIsPlaying(false);
           setCurrentIndex(Number(event.target.value));
-        }} className="w-full accent-blue-500" />
+        }}
+        className="w-full accent-blue-500"
+      />
+
       <div className="flex justify-between text-[11px] text-gray-500">
-        <span>{displayDate(candles[0].timestamp)}</span>
-        <span>{`${currentIndex + 1} / ${candles.length} candles`}</span>
-        <span>{displayDate(candles[Math.min(currentIndex, lastIndex)].timestamp)}</span>
+        <span>{candles.length ? displayDate(candles[0].timestamp) : "—"}</span>
+        <span>{candles.length ? `${safeIndex + 1} / ${candles.length} candles` : "0 candles"}</span>
+        <span>{candles.length ? displayDate(candles[safeIndex].timestamp) : "—"}</span>
       </div>
+
       <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
-        <div className="h-full rounded-full bg-blue-500" style={{ width: `${progress}%` }} />
+        <div
+          className="h-full rounded-full bg-blue-500"
+          style={{ width: `${progress}%` }}
+        />
       </div>
     </div>
   );

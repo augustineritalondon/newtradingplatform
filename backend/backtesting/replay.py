@@ -66,10 +66,15 @@ class StrategySignal:
 
     side: SignalSide
     reason: str = ""
+    close_side: Literal["BUY", "SELL"] | None = None
 
     def __post_init__(self) -> None:
         if self.side not in ("BUY", "SELL", "CLOSE"):
             raise ValueError(f"Unsupported signal side: {self.side}")
+
+        if self.close_side is not None:
+            if self.side != "CLOSE" or self.close_side not in ("BUY", "SELL"):
+                raise ValueError("close_side is only valid on CLOSE signals and must be BUY or SELL.")
 
 
 @dataclass(frozen=True, slots=True)

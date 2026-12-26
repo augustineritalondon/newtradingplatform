@@ -51,11 +51,11 @@ class EmaScalpV1Strategy:
 
         if bullish_cross and self.active_direction == "SELL":
             self.active_direction = None
-            return StrategySignal("CLOSE", "M15 bullish cross against SELL positions")
+            return StrategySignal("CLOSE", "M15 bullish cross against SELL positions", close_side="SELL")
 
         if bearish_cross and self.active_direction == "BUY":
             self.active_direction = None
-            return StrategySignal("CLOSE", "M15 bearish cross against BUY positions")
+            return StrategySignal("CLOSE", "M15 bearish cross against BUY positions", close_side="BUY")
 
         if bullish_cross and bullish_trend:
             self.active_direction = "BUY"

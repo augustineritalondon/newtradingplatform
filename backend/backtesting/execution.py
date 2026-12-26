@@ -193,7 +193,12 @@ class ExecutionSimulator:
                 side = recorded.signal.side
 
                 if side == "CLOSE":
+                    close_side = recorded.signal.close_side
+
                     for position in list(positions):
+                        if close_side is not None and position.side != close_side:
+                            continue
+
                         exit_price = self._market_exit_price(
                             position.side, candle.open, half_spread, slippage
                         )

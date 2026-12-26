@@ -129,6 +129,27 @@ class ExecutionSimulatorTests(unittest.TestCase):
         self.assertEqual(result.trades[0].exit_reason, "stop_loss")
         self.assertAlmostEqual(result.trades[0].gross_profit, -2)
 
+    def test_directional_close_only_closes_matching_positions(self):
+        market = candles()
+        signals = [
+            signal("BUY", 160),
+            signal("SELL", 160),
+            RecordedSignal(
+                signal=StrategySignal("CLOSE", "Close BUY only", close_side="BUY"),
+                generated_at=160,
+                eligible_from=220,
+                status="eligible",
+            ),
+        ]
+
+        result = ExecutionSimulator().run(market, signals)
+
+        self.assertEqual(len(result.trades), 1)
+        self.assertEqual(result.trades[0].side, "BUY")
+        self.assertEqual(result.trades[0].exit_reason, "strategy_close")
+        self.assertEqual(len(result.open_positions), 1)
+        self.assertEqual(result.open_positions[0].side, "SELL")
+
     def test_close_signal_closes_open_position(self):
         result = ExecutionSimulator().run(
             candles(),
