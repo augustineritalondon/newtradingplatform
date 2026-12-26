@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CandlestickSeries, ColorType, createChart, createSeriesMarkers } from "lightweight-charts";
 import Sidebar from "../components/Sidebar";
 
 const API = "http://127.0.0.1:8000";
@@ -32,6 +33,8 @@ type BacktestRun = {
   strategy_id: string;
   symbol: string;
   timeframe: string;
+  start_timestamp: number;
+  end_timestamp: number;
   status: string;
   created_at?: string;
   completed_at?: string;
@@ -91,57 +94,212 @@ function errorMessage(data: any, fallback: string) {
   return data?.detail || data?.error || fallback;
 }
 
-function ReplayChart({ candles }: { candles: Candle[] }) {
-  const visible = candles.slice(-100);
+function ReplayChart({
+  candles,
+  trades,
+  openPositions,
+  loading,
+}: {
+  candles: Candle[];
+  trades: any[];
+  openPositions: any[];
+  loading: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<any>(null);
+  const seriesRef = useRef<any>(null);
+  const markersRef = useRef<any>(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
 
-  if (!visible.length) {
-    return (
-      <div className="flex h-64 items-center justify-center text-sm text-gray-500">
-        Load historical candles to display the market replay chart.
-      </div>
-    );
+  useEffect(() => {
+    if (!containerRef.current) return;
+
+    const chart = createChart(containerRef.current, {
+      autoSize: true,
+      height: 350,
+      layout: {
+        background: { type: ColorType.Solid, color: "#080d18" },
+        textColor: "#94a3b8",
+      },
+      grid: {
+        vertLines: { color: "#1e293b" },
+        horzLines: { color: "#1e293b" },
+      },
+      rightPriceScale: { borderColor: "#334155" },
+      timeScale: {
+        borderColor: "#334155",
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      crosshair: { mode: 1 },
+    });
+
+    const series = chart.addSeries(CandlestickSeries, {
+      upColor: "#34d399",
+      downColor: "#f87171",
+      borderUpColor: "#34d399",
+      borderDownColor: "#f87171",
+      wickUpColor: "#34d399",
+      wickDownColor: "#f87171",
+    });
+
+    chartRef.current = chart;
+    seriesRef.current = series;
+    markersRef.current = createSeriesMarkers(series, []);
+
+    return () => {
+      chart.remove();
+      chartRef.current = null;
+      seriesRef.current = null;
+      markersRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    setIsPlaying(false);
+    setCurrentIndex(0);
+  }, [candles]);
+
+  useEffect(() => {
+    if (!candles.length || !seriesRef.current || !markersRef.current) return;
+
+    const visibleCandles = candles.slice(0, currentIndex + 1);
+    seriesRef.current.setData(visibleCandles.map((candle) => ({
+      time: candle.timestamp as any,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+    })));
+
+    const lastTimestamp = visibleCandles[visibleCandles.length - 1].timestamp;
+    const markers: any[] = [];
+
+    for (const trade of trades || []) {
+      const side = String(trade.side || "").toUpperCase();
+      const buy = side === "BUY";
+      const entryTime = Number(trade.entry_timestamp);
+      const exitTime = Number(trade.exit_timestamp);
+      const entryPrice = Number(trade.entry_price);
+      const exitPrice = Number(trade.exit_price);
+      const positionId = trade.position_id ?? "";
+
+      if (Number.isFinite(entryTime) && entryTime <= lastTimestamp) {
+        markers.push({
+          time: entryTime as any,
+          position: buy ? "belowBar" : "aboveBar",
+          color: buy ? "#34d399" : "#f87171",
+          shape: buy ? "arrowUp" : "arrowDown",
+          text: `${side} #${positionId} @ ${entryPrice.toFixed(3)}`,
+        });
+      }
+
+      if (Number.isFinite(exitTime) && exitTime <= lastTimestamp) {
+        const profit = Number(trade.net_profit || 0);
+        markers.push({
+          time: exitTime as any,
+          position: buy ? "aboveBar" : "belowBar",
+          color: profit >= 0 ? "#34d399" : "#f87171",
+          shape: "circle",
+          text: `EXIT ${profit >= 0 ? "+" : ""}${profit.toFixed(2)} @ ${exitPrice.toFixed(3)}`,
+        });
+      }
+    }
+
+    for (const position of openPositions || []) {
+      const side = String(position.side || "").toUpperCase();
+      const entryTime = Number(position.entry_timestamp);
+      if (Number.isFinite(entryTime) && entryTime <= lastTimestamp) {
+        markers.push({
+          time: entryTime as any,
+          position: side === "BUY" ? "belowBar" : "aboveBar",
+          color: "#60a5fa",
+          shape: side === "BUY" ? "arrowUp" : "arrowDown",
+          text: `${side} OPEN #${position.position_id ?? ""} @ ${Number(position.entry_price).toFixed(3)}`,
+        });
+      }
+    }
+
+    markers.sort((a, b) => Number(a.time) - Number(b.time));
+    markersRef.current.setMarkers(markers);
+    chartRef.current?.timeScale().fitContent();
+  }, [candles, currentIndex, trades, openPositions]);
+
+  useEffect(() => {
+    if (!isPlaying || candles.length < 2) return;
+
+    const timer = window.setInterval(() => {
+      setCurrentIndex((previous) => {
+        if (previous >= candles.length - 1) {
+          setIsPlaying(false);
+          return previous;
+        }
+        return previous + 1;
+      });
+    }, Math.max(80, 700 / speed));
+
+    return () => window.clearInterval(timer);
+  }, [isPlaying, speed, candles.length]);
+
+  const lastIndex = Math.max(0, candles.length - 1);
+  const progress = candles.length ? ((currentIndex + 1) / candles.length) * 100 : 0;
+
+  if (loading) {
+    return <div className="flex h-80 items-center justify-center text-sm text-gray-400">Loading candles for this backtest…</div>;
   }
 
-  const low = Math.min(...visible.map((c) => c.low));
-  const high = Math.max(...visible.map((c) => c.high));
-  const range = high - low || 1;
-  const width = 1000;
-  const height = 300;
-  const step = width / visible.length;
-  const y = (price: number) => height - ((price - low) / range) * (height - 20) - 10;
+  if (!candles.length) {
+    return <div className="flex h-80 items-center justify-center text-sm text-gray-500">No stored candles are available for this saved run.</div>;
+  }
 
   return (
-    <div className="w-full overflow-x-auto">
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-[280px] min-w-[650px] w-full">
-        {[0, 1, 2, 3, 4].map((n) => {
-          const lineY = 10 + (height - 20) * (n / 4);
-          return <line key={n} x1="0" x2={width} y1={lineY} y2={lineY} stroke="#263244" strokeDasharray="4 5" />;
-        })}
-        {visible.map((candle, index) => {
-          const x = index * step + step / 2;
-          const bullish = candle.close >= candle.open;
-          const color = bullish ? "#34d399" : "#f87171";
-          const bodyTop = y(Math.max(candle.open, candle.close));
-          const bodyBottom = y(Math.min(candle.open, candle.close));
-          const bodyHeight = Math.max(1.5, bodyBottom - bodyTop);
-          return (
-            <g key={`${candle.timestamp}-${index}`}>
-              <line x1={x} x2={x} y1={y(candle.high)} y2={y(candle.low)} stroke={color} strokeWidth="1.2" />
-              <rect
-                x={x - Math.max(1, step * 0.28)}
-                y={bodyTop}
-                width={Math.max(2, step * 0.56)}
-                height={bodyHeight}
-                fill={color}
-                rx="1"
-              />
-            </g>
-          );
-        })}
-      </svg>
-      <div className="mt-2 flex justify-between text-[11px] text-gray-500">
-        <span>{displayDate(visible[0].timestamp)}</span>
-        <span>{displayDate(visible[visible.length - 1].timestamp)}</span>
+    <div className="space-y-3">
+      <div ref={containerRef} className="w-full" />
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => {
+          if (currentIndex >= lastIndex) setCurrentIndex(0);
+          setIsPlaying(true);
+        }} disabled={isPlaying}
+          className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40">
+          Play
+        </button>
+        <button type="button" onClick={() => setIsPlaying(false)} disabled={!isPlaying}
+          className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06] disabled:opacity-40">
+          Pause
+        </button>
+        <button type="button" onClick={() => {
+          setIsPlaying(false);
+          setCurrentIndex(0);
+        }} className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06]">
+          Reset
+        </button>
+        <button type="button" onClick={() => setCurrentIndex((value) => Math.min(lastIndex, value + 1))}
+          disabled={isPlaying || currentIndex >= lastIndex}
+          className="rounded-lg border border-white/10 px-4 py-2 text-xs text-gray-200 hover:bg-white/[0.06] disabled:opacity-40">
+          Next candle
+        </button>
+        <label className="ml-auto flex items-center gap-2 text-xs text-gray-400">
+          Speed
+          <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}
+            className="rounded-md border border-white/10 bg-[#101827] px-2 py-2 text-gray-200">
+            {[1, 2, 5, 10].map((value) => <option key={value} value={value}>{value}x</option>)}
+          </select>
+        </label>
+      </div>
+      <input type="range" min={0} max={lastIndex} value={Math.min(currentIndex, lastIndex)}
+        onChange={(event) => {
+          setIsPlaying(false);
+          setCurrentIndex(Number(event.target.value));
+        }} className="w-full accent-blue-500" />
+      <div className="flex justify-between text-[11px] text-gray-500">
+        <span>{displayDate(candles[0].timestamp)}</span>
+        <span>{`${currentIndex + 1} / ${candles.length} candles`}</span>
+        <span>{displayDate(candles[Math.min(currentIndex, lastIndex)].timestamp)}</span>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
+        <div className="h-full rounded-full bg-blue-500" style={{ width: `${progress}%` }} />
       </div>
     </div>
   );
@@ -167,6 +325,8 @@ export default function BacktestingPage() {
   const [targetDistance, setTargetDistance] = useState("");
 
   const [candles, setCandles] = useState<Candle[]>([]);
+  const [replayCandles, setReplayCandles] = useState<Candle[]>([]);
+  const [replayLoading, setReplayLoading] = useState(false);
   const [coverage, setCoverage] = useState<any>(null);
   const [downloadId, setDownloadId] = useState("");
   const [downloadStatus, setDownloadStatus] = useState<any>(null);
@@ -177,6 +337,9 @@ export default function BacktestingPage() {
   const [activeTab, setActiveTab] = useState<"closed" | "open" | "rejected">("closed");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [strategyConfig, setStrategyConfig] = useState<any>(null);
+  const [strategyLoading, setStrategyLoading] = useState(true);
+  const [runningBacktest, setRunningBacktest] = useState(false);
 
   const startTimestamp = useMemo(() => dateTimestamp(startDate), [startDate]);
   const endTimestamp = useMemo(() => dateTimestamp(endDate, true), [endDate]);
@@ -207,6 +370,66 @@ export default function BacktestingPage() {
     }
   }, [symbol, timeframe, startDate, endDate, startTimestamp, endTimestamp]);
 
+  useEffect(() => {
+    void loadCandles();
+  }, [loadCandles]);
+
+  useEffect(() => {
+    if (!selectedRun) {
+      setReplayCandles([]);
+      return;
+    }
+
+    const run = selectedRun;
+    let cancelled = false;
+
+    async function loadRunCandles() {
+      setReplayLoading(true);
+      setReplayCandles([]);
+
+      try {
+        const query = new URLSearchParams({
+          symbol: run.symbol,
+          timeframe: run.timeframe,
+          start_timestamp: String(run.start_timestamp),
+          end_timestamp: String(run.end_timestamp),
+        });
+
+        const response = await fetch(
+          `${API}/api/backtesting/data/candles?${query}`
+        );
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(errorMessage(data, "Unable to load candles for this backtest."));
+        }
+
+        if (!cancelled) {
+          setReplayCandles(data.candles || []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setReplayCandles([]);
+          setError(err instanceof Error ? err.message : "Unable to load replay candles.");
+        }
+      } finally {
+        if (!cancelled) setReplayLoading(false);
+      }
+    }
+
+    void loadRunCandles();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedRun?.run_id,
+    selectedRun?.symbol,
+    selectedRun?.timeframe,
+    selectedRun?.start_timestamp,
+    selectedRun?.end_timestamp,
+  ]);
+
   const loadRuns = useCallback(async () => {
     setLoadingRuns(true);
     try {
@@ -224,6 +447,25 @@ export default function BacktestingPage() {
   useEffect(() => {
     loadRuns();
   }, [loadRuns]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadStrategyConfig() {
+      setStrategyLoading(true);
+      try {
+        const response = await fetch(`${API}/api/strategies/active`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(errorMessage(data, "Unable to load strategy settings."));
+        if (!cancelled) setStrategyConfig(data);
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Unable to load strategy settings.");
+      } finally {
+        if (!cancelled) setStrategyLoading(false);
+      }
+    }
+    loadStrategyConfig();
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     if (!downloadId) return;
@@ -290,6 +532,105 @@ export default function BacktestingPage() {
       setError(err instanceof Error ? err.message : "Historical data request failed.");
     } finally {
       setLoadingData(false);
+    }
+  }
+
+  function shiftDate(value: string, days: number) {
+    const date = new Date(`${value}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  }
+
+  async function requestEmaHistory(entryTimeframe: "M15" | "H4") {
+    setError("");
+    setNotice("");
+    setDownloadStatus(null);
+
+    if (!startDate || !endDate || startDate > endDate) {
+      setError("Choose a valid historical date range first.");
+      return;
+    }
+
+    setLoadingData(true);
+    try {
+      const requestStart = shiftDate(startDate, entryTimeframe === "M15" ? -1 : -5);
+      const response = await fetch(`${API}/api/backtesting/data/request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol,
+          timeframe: entryTimeframe,
+          start_date: requestStart,
+          end_date: endDate,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, `Unable to request ${entryTimeframe} history.`));
+
+      setTimeframe("M15");
+      setDownloadStatus(data);
+      setDownloadId(data.download_id);
+      setNotice(`${entryTimeframe} history queued from ${requestStart} to ${endDate}. Keep the MT5 EA online.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Unable to request ${entryTimeframe} history.`);
+    } finally {
+      setLoadingData(false);
+    }
+  }
+
+  async function runEmaBacktest() {
+    setError("");
+    setNotice("");
+
+    if (!startDate || !endDate || startDate > endDate) {
+      setError("Choose a valid backtest date range.");
+      return;
+    }
+    if (timeframe !== "M15") {
+      setError("EMA Scalp V1 uses M15 entry candles. Select M15 before running.");
+      return;
+    }
+
+    setRunningBacktest(true);
+    try {
+      const response = await fetch(`${API}/api/backtesting/runs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          strategy_id: "scalping",
+          symbol,
+          timeframe: "M15",
+          start_timestamp: startTimestamp,
+          end_timestamp: endTimestamp,
+          execution: {
+            starting_balance: Number(startingBalance),
+            volume: Number(volume),
+            contract_size: Number(contractSize),
+            point_size: Number(pointSize),
+            slippage_points: Number(slippage),
+            commission_per_lot: Number(commission),
+            leverage: Number(leverage),
+            max_open_positions: Number(maxOpen),
+            max_trades_per_day: Number(maxDailyTrades),
+            daily_loss_limit_percent: Number(dailyLoss),
+            stop_loss_distance: stopDistance ? Number(stopDistance) : null,
+            take_profit_distance: targetDistance ? Number(targetDistance) : null,
+          },
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, "EMA Scalp V1 backtest failed."));
+      if (!data.run) throw new Error("The backtesting API returned no run result.");
+
+      setSelectedRun(data.run);
+      setActiveTab("closed");
+      await loadRuns();
+      setNotice("EMA Scalp V1 backtest completed. All trades were simulated; no MT5 orders were sent.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "EMA Scalp V1 backtest failed.");
+    } finally {
+      setRunningBacktest(false);
     }
   }
 
@@ -395,6 +736,14 @@ export default function BacktestingPage() {
                 className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50">
                 {downloadId ? "Downloading..." : "Request History from MT5"}
               </button>
+              <button type="button" onClick={() => requestEmaHistory("M15")} disabled={loadingData || !!downloadId}
+                className="rounded-lg border border-cyan-500/30 bg-cyan-500/[0.08] px-4 py-2.5 text-sm text-cyan-200 hover:bg-cyan-500/[0.14] disabled:opacity-50">
+                Request EMA M15 History + Warm-up
+              </button>
+              <button type="button" onClick={() => requestEmaHistory("H4")} disabled={loadingData || !!downloadId}
+                className="rounded-lg border border-violet-500/30 bg-violet-500/[0.08] px-4 py-2.5 text-sm text-violet-200 hover:bg-violet-500/[0.14] disabled:opacity-50">
+                Request EMA H4 Trend History
+              </button>
             </div>
 
             {downloadStatus && (
@@ -457,34 +806,74 @@ export default function BacktestingPage() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-amber-500/20 bg-[#101827] p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <section className="rounded-xl border border-white/[0.07] bg-[#101827] p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="font-semibold text-white">Strategy Availability</h2>
+                <h2 className="font-semibold text-white">EMA Scalp V1</h2>
                 <p className="mt-1 text-sm text-gray-400">
-                  The universal engine is ready to accept strategies through its strategy interface.
+                  Registered multi-timeframe strategy: H4 trend confirmation and M15 EMA 9/21 crossover entries.
                 </p>
               </div>
-              <span className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-                Awaiting strategy registration
+              <span className="rounded-lg border border-emerald-500/20 bg-emerald-500/[0.08] px-3 py-2 text-xs text-emerald-300">
+                Registered in backtesting engine
               </span>
             </div>
-            <p className="mt-3 text-sm text-gray-400">
-              No strategy is currently registered with the backend. Strategy development and
-              registration will enable the Run Backtest action. No placeholder strategy or
-              fabricated result is offered here.
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg bg-[#080d18] p-3">
+                <p className="text-xs text-gray-500">Profit target per position</p>
+                <p className="mt-1 text-sm font-semibold text-white">
+                  {strategyLoading ? "Loading…" : money(strategyConfig?.settings?.profitTargetUsd)}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080d18] p-3">
+                <p className="text-xs text-gray-500">Positions per entry signal</p>
+                <p className="mt-1 text-sm font-semibold text-white">
+                  {strategyLoading ? "Loading…" : strategyConfig?.settings?.positionsPerSignal ?? "—"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080d18] p-3">
+                <p className="text-xs text-gray-500">Lot-size preference</p>
+                <p className="mt-1 text-sm font-semibold text-white">
+                  {strategyLoading ? "Loading…" : strategyConfig?.settings?.lotSizeMode === "custom"
+                    ? `${strategyConfig?.settings?.customLotSize ?? "—"} lots`
+                    : "MT5 instrument minimum"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080d18] p-3">
+                <p className="text-xs text-gray-500">Strategy activation</p>
+                <p className="mt-1 text-sm font-semibold text-white">
+                  {strategyLoading ? "Loading…" : strategyConfig?.active ? "Activated" : "Not activated"}
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-4 text-xs leading-5 text-gray-400">
+              Backtesting does not require activation. It uses the shared Strategy-page settings
+              and saved MT5 instrument specifications. The money target is checked against each
+              position’s gross floating profit before commission, so net results may be lower.
+              EMA Scalp has no fixed stop loss.
             </p>
-            <button type="button" disabled
-              className="mt-4 cursor-not-allowed rounded-lg bg-blue-600/40 px-5 py-3 text-sm font-medium text-white/60">
-              Run Backtest — Unavailable
-            </button>
+
+            <div className="mt-4 flex flex-wrap gap-3">
+              <button type="button" onClick={runEmaBacktest}
+                disabled={runningBacktest || strategyLoading || !strategyConfig || loadingData || !!downloadId}
+                className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50">
+                {runningBacktest ? "Running Backtest…" : "Run EMA Scalp V1 Backtest"}
+              </button>
+              <span className="self-center text-xs text-gray-500">
+                Select M15 and request both M15 and H4 history before running.
+              </span>
+            </div>
           </section>
 
           <section>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-semibold text-white">Performance Overview</h2>
               <span className="text-xs text-gray-500">
-                {selectedRun ? `${selectedRun.symbol} · ${selectedRun.timeframe} · ${selectedRun.strategy_id}` : "Select a completed run"}
+                {selectedRun
+                  ? `${selectedRun.symbol} · ${selectedRun.timeframe} · ${selectedRun.strategy_id} · ${new Date(selectedRun.start_timestamp * 1000).toISOString().slice(0, 10)} to ${new Date(selectedRun.end_timestamp * 1000).toISOString().slice(0, 10)}`
+                  : "Select a completed run"}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
@@ -508,10 +897,10 @@ export default function BacktestingPage() {
             </div>
             <div className="rounded-lg border border-white/[0.07] bg-[#080d18] p-3">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-white">{symbol} · {timeframe}</span>
-                <span className="text-gray-400">{candles.length.toLocaleString()} candles loaded</span>
+                <span className="font-semibold text-white">{selectedRun ? `${selectedRun.symbol} · ${selectedRun.timeframe}` : "Select a completed backtest"}</span>
+                <span className="text-gray-400">{replayCandles.length.toLocaleString()} candles loaded</span>
               </div>
-              <ReplayChart candles={candles} />
+              <ReplayChart candles={replayCandles} trades={trades} openPositions={openPositions} loading={replayLoading} />
               <div className="mt-2 flex gap-4 text-xs text-gray-400">
                 <span><span className="text-emerald-400">■</span> Bullish candle</span>
                 <span><span className="text-red-400">■</span> Bearish candle</span>

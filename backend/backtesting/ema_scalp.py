@@ -57,14 +57,14 @@ class EmaScalpV1Strategy:
             self.active_direction = None
             return StrategySignal("CLOSE", "M15 bearish cross against BUY positions")
 
-        if bullish_cross and bullish_trend and self.active_direction is None:
+        if bullish_cross and bullish_trend:
             self.active_direction = "BUY"
             return tuple(
                 StrategySignal("BUY", f"EMA Scalp V1 BUY position {i + 1}")
                 for i in range(self.positions_per_signal)
             )
 
-        if bearish_cross and bearish_trend and self.active_direction is None:
+        if bearish_cross and bearish_trend:
             self.active_direction = "SELL"
             return tuple(
                 StrategySignal("SELL", f"EMA Scalp V1 SELL position {i + 1}")

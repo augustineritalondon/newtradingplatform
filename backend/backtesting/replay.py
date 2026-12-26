@@ -131,6 +131,7 @@ class ReplayEngine:
         strategy: Strategy,
         timeframes: Mapping[str, Sequence[Candle | Mapping]] | None = None,
         timeframe_seconds: int = 900,
+        warmup_candles: Sequence[Candle | Mapping] = (),
     ) -> ReplayResult:
         validated = tuple(
             candle if isinstance(candle, Candle) else Candle.from_mapping(candle)
@@ -146,7 +147,25 @@ class ReplayEngine:
                     "Historical candles must have strictly increasing timestamps."
                 )
 
-        history: list[Candle] = []
+        warmup = tuple(
+            candle if isinstance(candle, Candle) else Candle.from_mapping(candle)
+            for candle in warmup_candles
+        )
+        for candle in warmup:
+            candle.validate()
+
+        for previous, current in zip(warmup, warmup[1:]):
+            if current.timestamp <= previous.timestamp:
+                raise ValueError(
+                    "Warm-up candles must have strictly increasing timestamps."
+                )
+
+        if warmup and validated and warmup[-1].timestamp >= validated[0].timestamp:
+            raise ValueError(
+                "Warm-up candles must precede the selected replay period."
+            )
+
+        history: list[Candle] = list(warmup)
         recorded: list[RecordedSignal] = []
 
         for index, candle in enumerate(validated):

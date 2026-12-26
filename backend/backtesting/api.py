@@ -688,32 +688,143 @@ async def create_backtest_run(request: Request):
             for item in stored_candles
         )
 
+        warmup_candles = ()
+        h4_candles = ()
+        strategy_settings = None
+
         if strategy_id == "scalping":
-            from backend.strategy_config import read_config
+            try:
+                from ..strategy_config import read_config
+            except ImportError:
+                from strategy_config import read_config
+
+            if timeframe != "M15":
+                raise ValueError(
+                    "EMA Scalp V1 uses M15 entry candles. Select M15 for this backtest."
+                )
 
             shared_config = read_config()
             settings = shared_config.get("settings", {})
+            target = float(settings.get("profitTargetUsd", 5.0))
+            positions_per_signal = int(settings.get("positionsPerSignal", 1))
+            lot_mode = settings.get("lotSizeMode", "minimum")
+            custom_lot = settings.get("customLotSize")
+
+            strategy_settings = {
+                "profit_target_account_currency": target,
+                "positions_per_signal": positions_per_signal,
+                "lot_size_mode": lot_mode,
+            }
+
             strategy = strategy_factory(
-                profit_target=float(settings.get("profitTargetUsd", 5.0)),
-                positions_per_signal=int(settings.get("positionsPerSignal", 1)),
+                profit_target=target,
+                positions_per_signal=positions_per_signal,
             )
 
-            if timeframe != "M15":
-                raise ValueError("EMA Scalp V1 requires M15 as its entry timeframe.")
+            specs = store.get_instrument_specs(symbol)
+            if not specs:
+                raise ValueError(
+                    f"No saved MT5 instrument specifications for {symbol}. "
+                    "Wait for an MT5 snapshot and try again."
+                )
 
+            volume_min = float(specs["volume_min"])
+            volume_max = float(specs["volume_max"])
+            volume_step = float(specs["volume_step"])
+
+            if lot_mode == "minimum":
+                strategy_volume = volume_min
+            elif lot_mode == "custom":
+                if custom_lot in (None, ""):
+                    raise ValueError("A custom lot size is required by the strategy settings.")
+                strategy_volume = float(custom_lot)
+            else:
+                raise ValueError("The saved strategy lot-size mode is invalid.")
+
+            if not volume_min <= strategy_volume <= volume_max:
+                raise ValueError(
+                    f"Lot size {strategy_volume:g} is outside this instrument's "
+                    f"MT5 range ({volume_min:g} to {volume_max:g})."
+                )
+
+            step_count = (strategy_volume - volume_min) / volume_step
+            if abs(step_count - round(step_count)) > 1e-7:
+                raise ValueError(
+                    f"Lot size {strategy_volume:g} does not match this instrument's "
+                    f"MT5 volume step of {volume_step:g}."
+                )
+
+            required_specs = (
+                "point", "contract_size", "tick_size",
+                "tick_value_profit", "tick_value_loss",
+            )
+            missing_specs = [
+                key for key in required_specs
+                if float(specs.get(key) or 0) <= 0
+            ]
+            if missing_specs:
+                raise ValueError(
+                    "MT5 instrument specifications are incomplete: "
+                    + ", ".join(missing_specs)
+                )
+
+            # Use the selected instrument's real MT5 contract and tick metadata.
+            # EMA Scalp has no fixed stop loss or price-distance take profit.
+            execution_values = asdict(execution_config)
+            execution_values.update({
+                "volume": strategy_volume,
+                "contract_size": float(specs["contract_size"]),
+                "point_size": float(specs["point"]),
+                "tick_size": float(specs["tick_size"]),
+                "tick_value_profit": float(specs["tick_value_profit"]),
+                "tick_value_loss": float(specs["tick_value_loss"]),
+                "profit_target_money": target,
+                "stop_loss_distance": None,
+                "take_profit_distance": None,
+            })
+            execution_config = ExecutionConfig(**execution_values)
+            execution_config.validate()
+
+            # Fetch closed M15 bars before the selected period for EMA seeding.
+            warmup_rows = store.get_candles(
+                symbol,
+                "M15",
+                max(1, start_timestamp - (22 * 900)),
+                start_timestamp - 1,
+            )
+            warmup_candles = tuple(
+                Candle.from_mapping(item) for item in warmup_rows
+            )
+
+            # H4 trend candles are supplied separately and filtered by replay
+            # according to their actual close time to prevent look-ahead.
             higher_rows = store.get_candles(
                 symbol,
                 "H4",
-                max(1, start_timestamp - (21 * 14400)),
+                max(1, start_timestamp - (22 * 14400)),
                 end_timestamp,
             )
-            if not higher_rows:
-                raise ValueError("EMA Scalp V1 requires stored H4 historical candles.")
+            h4_candles = tuple(
+                Candle.from_mapping(item) for item in higher_rows
+            )
 
-            h4_candles = tuple(Candle.from_mapping(item) for item in higher_rows)
+            if len(h4_candles) < 21:
+                raise ValueError(
+                    "EMA Scalp V1 needs at least 21 stored H4 candles "
+                    "before its trend can be evaluated. Request more H4 history."
+                )
+
+            strategy_settings.update({
+                "volume_lots": strategy_volume,
+                "instrument_minimum_lots": volume_min,
+                "instrument_volume_step": volume_step,
+                "instrument_maximum_lots": volume_max,
+                "account_currency": "MT5 account currency",
+                "warmup_m15_candles": len(warmup_candles),
+                "stored_h4_candles": len(h4_candles),
+            })
         else:
             strategy = strategy_factory()
-            h4_candles = ()
 
         if strategy is None or not callable(
             getattr(strategy, "on_candle", None)
@@ -728,6 +839,7 @@ async def create_backtest_run(request: Request):
             strategy,
             timeframes={"H4": h4_candles},
             timeframe_seconds=TIMEFRAME_SECONDS[timeframe],
+            warmup_candles=warmup_candles,
         )
 
         execution_result = ExecutionSimulator(
@@ -750,6 +862,7 @@ async def create_backtest_run(request: Request):
             "end_timestamp": end_timestamp,
             "candles_available": len(candles),
             "execution_config": asdict(execution_config),
+            "strategy_settings": strategy_settings,
             "replay": _backtest_json_value(replay_result),
             "execution": _backtest_json_value(execution_result),
             "performance": _backtest_json_value(performance_report),
